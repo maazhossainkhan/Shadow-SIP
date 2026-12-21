@@ -42,6 +42,8 @@ jobs:
         run: pwsh -File ./scripts/prepare-shadow.ps1
       - name: Apply local 3-way audio engine
         run: python ./scripts/apply-local-conference.py
+      - name: Apply branding, logo and privacy fixes
+        run: python ./scripts/apply-shadow-fixes.py
       - name: Build patched Medut Android audio libraries
         run: bash sdk/Medut-SDK/scripts/build-android.sh
       - name: Dependencies, analysis and tests
@@ -79,6 +81,8 @@ jobs:
         run: .\scripts\prepare-shadow.ps1
       - name: Apply local 3-way call management
         run: python ./scripts/apply-local-conference.py
+      - name: Apply branding, logo and privacy fixes
+        run: python .\scripts\apply-shadow-fixes.py
       - name: Dependencies, analysis and tests
         working-directory: upstream/medut-softphone
         run: |
