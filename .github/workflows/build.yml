@@ -54,11 +54,11 @@ jobs:
           flutter test
       - name: Build release APK
         working-directory: upstream/medut-softphone
-        run: flutter build apk --release --dart-define=SHADOW_SIP_VERSION=0.2.0
+        run: flutter build apk --release --split-per-abi --dart-define=SHADOW_SIP_VERSION=0.2.0
       - uses: actions/upload-artifact@v4
         with:
           name: shadow-sip-android-apk
-          path: upstream/medut-softphone/build/app/outputs/flutter-apk/app-release.apk
+          path: upstream/medut-softphone/build/app/outputs/flutter-apk/app-*-release.apk
           if-no-files-found: error
 
   windows:
