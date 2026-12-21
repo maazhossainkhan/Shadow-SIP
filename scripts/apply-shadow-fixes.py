@@ -1,0 +1,987 @@
+#!/usr/bin/env python3
+"""Idempotent Shadow-SIP branding, logo and privacy patches.
+
+Run after prepare-shadow.ps1 and apply-local-conference.py on a fresh
+recursive clone. Everything here is applied to the pinned submodules from
+files kept in this root repository, so CI builds get the same result.
+Upstream Medut copyright/license notices are never removed.
+"""
+import base64
+import hashlib
+import json
+import shutil
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+APP = ROOT / "upstream" / "medut-softphone"
+BRAND = ROOT / "assets" / "branding"
+BUNDLE = BRAND / "branding-assets.b64"
+
+missing = []
+
+
+def materialize_assets():
+    """Decode branding icons from the base64 bundle next to this script's
+    assets. The bundle keeps the repository text-only; already-materialized
+    files that match their recorded SHA-256 are left untouched."""
+    if not BUNDLE.exists():
+        return  # binary assets may already be present in a full checkout
+    name = digest = None
+    chunks = []
+
+    def flush():
+        if name is None:
+            return
+        data = base64.b64decode("".join(chunks))
+        if hashlib.sha256(data).hexdigest() != digest:
+            missing.append(f"branding bundle checksum mismatch: {name}")
+            return
+        dst = BRAND / name
+        if not dst.exists() or dst.read_bytes() != data:
+            dst.write_bytes(data)
+
+    for line in BUNDLE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("=== "):
+            flush()
+            _, name, digest = line.split(" ", 2)
+            chunks = []
+        elif line and not line.startswith("#"):
+            chunks.append(line.strip())
+    flush()
+
+
+def sub(rel, pairs, required=True):
+    """Replace each (old, new) in APP/rel; skip pairs already applied."""
+    path = APP / rel
+    if not path.exists():
+        if required:
+            missing.append(f"{rel}: file missing")
+        return
+    text = path.read_text(encoding="utf-8")
+    orig = text
+    for old, new in pairs:
+        if new in text and old in new:
+            continue  # insertion pair, already applied
+        if old in text:
+            text = text.replace(old, new)
+        elif new not in text and required:
+            missing.append(f"{rel}: anchor not found: {old[:70]!r}")
+    if text != orig:
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def write(rel, content):
+    path = APP / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists() or path.read_text(encoding="utf-8") != content:
+        path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def copy(src_name, rel):
+    src = BRAND / src_name
+    if not src.exists():
+        missing.append(f"branding asset missing: {src_name}")
+        return
+    dst = APP / rel
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if not dst.exists() or dst.read_bytes() != src.read_bytes():
+        shutil.copyfile(src, dst)
+
+
+def remove(rel):
+    path = APP / rel
+    if path.exists():
+        path.unlink()
+
+
+# ---------------------------------------------------------------- branding
+def branding():
+    sub("windows/CMakeLists.txt", [
+        ('project(medut_phone LANGUAGES CXX)', 'project(shadow_sip LANGUAGES CXX)'),
+        ('set(BINARY_NAME "medut")', 'set(BINARY_NAME "shadow_sip")'),
+    ])
+    sub("linux/CMakeLists.txt", [
+        ('set(BINARY_NAME "medut")', 'set(BINARY_NAME "shadow_sip")'),
+        ('set(APPLICATION_ID "com.medut.generic.phone")',
+         'set(APPLICATION_ID "com.maaz.shadowsip")'),
+        ('"${CMAKE_CURRENT_SOURCE_DIR}/medut.png"',
+         '"${CMAKE_CURRENT_SOURCE_DIR}/shadow-sip.png"'),
+    ])
+    # Installer: every exe reference must match the built shadow_sip.exe.
+    sub("windows/installer.iss", [
+        ("medut-{#AppVersion}-windows-x64-setup",
+         "shadow-sip-{#AppVersion}-windows-x64-setup"),
+        ("medut.exe", "shadow_sip.exe"),
+        ('RunOnceId: "QuitMedut"', 'RunOnceId: "QuitShadowSIP"'),
+    ])
+    sub("windows/runner/Runner.rc", [
+        ('VALUE "CompanyName", "Medut"', 'VALUE "CompanyName", "Shadow SIP"'),
+        ('VALUE "FileDescription", "Medut softphone"',
+         'VALUE "FileDescription", "Shadow SIP softphone"'),
+        ('VALUE "InternalName", "medut"', 'VALUE "InternalName", "shadow_sip"'),
+        # Keep the upstream copyright, add Shadow SIP beside it.
+        ('VALUE "LegalCopyright", "Copyright (C) 2026 the Medut authors"',
+         'VALUE "LegalCopyright", "Copyright (C) 2026 Shadow SIP; based on Medut (see NOTICE)"'),
+        ('VALUE "OriginalFilename", "medut.exe"',
+         'VALUE "OriginalFilename", "shadow_sip.exe"'),
+        ('VALUE "ProductName", "Medut"', 'VALUE "ProductName", "Shadow SIP"'),
+    ])
+    sub("windows/runner/main.cpp", [
+        ('L"Medut"', 'L"Shadow SIP"'),
+        ("MEDUT_PHONE_WINDOW", "SHADOW_SIP_PHONE_WINDOW"),
+        (r"Local\com.medut.generic.phone", r"Local\com.maaz.shadowsip"),
+    ], required=False)
+    sub("windows/runner/win32_window.cpp", [
+        ('L"MEDUT_PHONE_WINDOW"', 'L"SHADOW_SIP_PHONE_WINDOW"'),
+    ], required=False)
+
+    # Desktop shell: title, start-at-login, tray tooltip and icon names.
+    sub("lib/desktop/desktop_shell.dart", [
+        ("title: 'Medut'", "title: 'Shadow SIP'"),
+        ("launchAtStartup.setup(appName: 'Medut'",
+         "launchAtStartup.setup(appName: 'Shadow SIP'"),
+        ("'data', 'medut.png'", "'data', 'shadow-sip.png'"),
+        ("      'Medut',\n      line,", "      'Shadow SIP',\n      line,"),
+        ("'../tray/medut-$icon.", "'../tray/shadow-sip-$icon."),
+        ("// The medut- prefix keeps", "// The shadow-sip- prefix keeps"),
+    ])
+    # Call links: align ProgId / Capabilities with the installer.
+    sub("lib/desktop/call_links.dart", [
+        ("static const desktopId = 'com.medut.generic.phone.desktop';",
+         "static const desktopId = 'com.maaz.shadowsip.desktop';"),
+        ("static const _progId = 'Medut.CallLink';",
+         "static const _progId = 'ShadowSIP.CallLink';"),
+        ("registeredAppUser=Medut", "registeredAppUser=Shadow-SIP"),
+        ("'data', 'medut.png'", "'data', 'shadow-sip.png'"),
+        ("Name=Medut", "Name=Shadow SIP"),
+        ("StartupWMClass=com.medut.generic.phone",
+         "StartupWMClass=com.maaz.shadowsip"),
+        ("'Medut call link'", "'Shadow SIP call link'"),
+        (r"Software\Medut\Capabilities", r"Software\Shadow-SIP\Capabilities"),
+        ("RegistryValue.string('ApplicationName', 'Medut')",
+         "RegistryValue.string('ApplicationName', 'Shadow-SIP')"),
+        ("RegistryValue.string('Medut',", "RegistryValue.string('Shadow-SIP',"),
+    ])
+    # Sign-in header + log share subject.
+    sub("lib/features/sign_in.dart", [
+        ("const MedutMark(),", "const ShadowSipMark(),"),
+        ("const Text('medut',", "const Text('Shadow SIP',"),
+        ("subject: 'Medut sign-in log'", "subject: 'Shadow SIP sign-in log'"),
+        ("'User-Agent: Medut\\r\\n'", "'User-Agent: ShadowSIP\\r\\n'"),
+    ], required=False)
+    sub("lib/sip/probe.dart", [
+        ("'User-Agent: Medut\\r\\n'", "'User-Agent: ShadowSIP\\r\\n'"),
+    ])
+    # In-app mark: the chosen logo asset instead of the upstream staff mark.
+    sub("lib/ui/widgets.dart", [
+        ("""/// The Medut mark, as on the app icon: the staff 𓌃 (md, the first sign of
+/// mdwt, "speech") speaking, white on a green rounded square.
+class MedutMark extends StatelessWidget {
+  const MedutMark({super.key, this.size = 26});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(color: t.accent, borderRadius: BorderRadius.circular(size * 0.225)),
+      child: CustomPaint(painter: _MarkPainter(t.onAccent)),
+    );
+  }
+}""",
+         """/// The Shadow SIP mark: the app logo (assets/branding/shadow-sip-logo.png).
+class ShadowSipMark extends StatelessWidget {
+  const ShadowSipMark({super.key, this.size = 26});
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ClipRRect(
+        borderRadius: BorderRadius.circular(size * 0.225),
+        child: Image.asset('assets/branding/shadow-sip-logo.png',
+            width: size, height: size, fit: BoxFit.cover),
+      );
+}"""),
+    ])
+    # Drop the now-unused upstream mark painter if present.
+    widgets = APP / "lib/ui/widgets.dart"
+    if widgets.exists():
+        text = widgets.read_text(encoding="utf-8")
+        start = text.find("/// Paths of design/icon/medut-icon.svg")
+        end = text.find("// ── Status helpers")
+        if start != -1 and end != -1 and start < end:
+            widgets.write_text(text[:start] + text[end:], encoding="utf-8", newline="\n")
+
+    # SIP User-Agent, both engines.
+    sub("lib/desktop/engine.dart", [
+        ("userAgent: 'Medut/$appVersion (${Platform.operatingSystem})'",
+         "userAgent: 'ShadowSIP/$appVersion (${Platform.operatingSystem})'"),
+        ("debugPrint('Medut SDK failed to start: $e');",
+         "debugPrint('Shadow SIP engine failed to start: $e');"),
+        ("p.join(Directory.systemTemp.path, 'medut')",
+         "p.join(Directory.systemTemp.path, 'shadow-sip')"),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/PhoneEngine.kt", [
+        ('telecom = TelecomOptions(label = "Medut"',
+         'telecom = TelecomOptions(label = "Shadow SIP"'),
+        ('userAgent = "Medut/${versionName()} (android)"',
+         'userAgent = "ShadowSIP/${versionName()} (android)"'),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/service/MedutService.kt", [
+        ('CallNotifications.service(this, "Medut", "")',
+         'CallNotifications.service(this, "Shadow SIP", "")'),
+        ('prefs.getString(KEY_TITLE, "Medut") ?: "Medut"',
+         'prefs.getString(KEY_TITLE, "Shadow SIP") ?: "Shadow SIP"'),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/call/CallNotifications.kt", [
+        ("R.drawable.ic_stat_medut", "R.drawable.ic_stat_shadow_sip"),
+    ])
+    # Export filenames.
+    sub("lib/features/settings_screen.dart", [
+        ("'medut-calls-${", "'shadow-sip-calls-${"),
+        ("'medut-sip-${", "'shadow-sip-sip-${"),
+    ])
+    # Recordings folder (desktop) + write-test probe name.
+    sub("lib/sip/sip_service.dart", [
+        ("'Recordings', 'Medut'", "'Recordings', 'Shadow-SIP'"),
+        ("'$root/Music/Medut'", "'$root/Recordings/Shadow-SIP'"),
+        (".medut-write-test.wav", ".shadow-sip-write-test.wav"),
+    ])
+    sub("lib/desktop/wav_player.dart", [
+        ("/medut-play.wav", "/shadow-sip-play.wav"),
+    ], required=False)
+    # App title (prepare-shadow also does this; keep it durable here too).
+    sub("lib/app.dart", [("title: 'Medut'", "title: 'Shadow SIP'")], required=False)
+    for rel in ["lib/core/contacts.dart", "lib/core/people.dart",
+                "lib/core/settings.dart", "lib/core/theme.dart",
+                "lib/desktop/call_links.dart", "lib/desktop/desktop_shell.dart",
+                "lib/desktop/desktop_settings.dart", "lib/desktop/ringer.dart",
+                "lib/features/account_edit.dart", "lib/features/settings_screen.dart",
+                "lib/sip/sip_service.dart", "lib/sip/tones.dart",
+                "windows/runner/main.cpp", "windows/runner/win32_window.cpp"]:
+        sub(rel, [("Medut's", "Shadow SIP's"), ("Medut ", "Shadow SIP "),
+                  ("Medut,", "Shadow SIP,"), ("Medut.", "Shadow SIP."),
+                  ("Medut)", "Shadow SIP)"), ("Medut:", "Shadow SIP:")],
+            required=False)
+
+
+def logo():
+    # In-app asset + pubspec registration.
+    copy("shadow-sip-512.png", "assets/branding/shadow-sip-logo.png")
+    sub("pubspec.yaml", [
+        ("    - assets/sounds/ringtones/\n",
+         "    - assets/sounds/ringtones/\n    - assets/branding/\n"),
+    ])
+    # Android launcher mipmaps + adaptive foreground + notification icon.
+    for density, size in [("mdpi", 48), ("hdpi", 72), ("xhdpi", 96),
+                          ("xxhdpi", 144), ("xxxhdpi", 192)]:
+        copy(f"shadow-sip-{size}.png",
+             f"android/app/src/main/res/mipmap-{density}/ic_launcher.png")
+        copy(f"ic_launcher_foreground-{density}.png",
+             f"android/app/src/main/res/mipmap-{density}/ic_launcher_foreground.png")
+    copy("ic_stat_shadow_sip.png",
+         "android/app/src/main/res/drawable-xxxhdpi/ic_stat_shadow_sip.png")
+    remove("android/app/src/main/res/drawable/ic_launcher_foreground.xml")
+    remove("android/app/src/main/res/drawable/ic_stat_medut.xml")
+    write("android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml", """<?xml version="1.0" encoding="utf-8"?>
+<!-- Shadow SIP logo on its dark navy background. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+    <monochrome android:drawable="@mipmap/ic_launcher_foreground"/>
+</adaptive-icon>
+""")
+    write("android/app/src/main/res/values/ic_launcher_background.xml", """<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#0C122C</color>
+</resources>
+""")
+    # Windows app + tray icons (renamed; old medut-* removed).
+    copy("shadow-sip.ico", "windows/runner/resources/app_icon.ico")
+    for state in ["online", "offline", "missed", "call"]:
+        copy(f"shadow-sip-{state}.ico", f"windows/tray/shadow-sip-{state}.ico")
+        copy(f"shadow-sip-{state}.png", f"linux/tray/shadow-sip-{state}.png")
+        remove(f"windows/tray/medut-{state}.ico")
+        remove(f"linux/tray/medut-{state}.png")
+    # Linux icon + desktop entry.
+    copy("shadow-sip-256.png", "linux/shadow-sip.png")
+    remove("linux/medut.png")
+    write("linux/com.maaz.shadowsip.desktop", """[Desktop Entry]
+Type=Application
+Name=Shadow SIP
+GenericName=Softphone
+Comment=Calls over your SIP PBX
+Exec=shadow_sip %u
+Icon=com.maaz.shadowsip
+Terminal=false
+Categories=Network;Telephony;
+MimeType=x-scheme-handler/tel;x-scheme-handler/sip;x-scheme-handler/sips;x-scheme-handler/callto;
+StartupWMClass=com.maaz.shadowsip
+StartupNotify=true
+""")
+    remove("linux/com.medut.generic.phone.desktop")
+    # iOS icon set (no iOS build yet, keep it correct anyway).
+    ios = {
+        "Icon-App-20x20@1x.png": 20, "Icon-App-20x20@2x.png": 40,
+        "Icon-App-20x20@3x.png": 60, "Icon-App-29x29@1x.png": 29,
+        "Icon-App-29x29@2x.png": 58, "Icon-App-29x29@3x.png": 87,
+        "Icon-App-40x40@1x.png": 40, "Icon-App-40x40@2x.png": 80,
+        "Icon-App-40x40@3x.png": 120, "Icon-App-60x60@2x.png": 120,
+        "Icon-App-60x60@3x.png": 180, "Icon-App-76x76@1x.png": 76,
+        "Icon-App-76x76@2x.png": 152, "Icon-App-83.5x83.5@2x.png": 167,
+        "Icon-App-1024x1024@1x.png": 1024,
+    }
+    for name, size in ios.items():
+        copy(f"ios-{size}.png",
+             f"ios/Runner/Assets.xcassets/AppIcon.appiconset/{name}")
+
+
+# ----------------------------------------------------------------- privacy
+def privacy_settings():
+    sub("lib/core/settings.dart", [
+        ("import 'package:flutter/foundation.dart';",
+         "import 'package:flutter/foundation.dart';\n"
+         "import 'package:flutter_secure_storage/flutter_secure_storage.dart';"),
+        ("""class AppSettings extends ChangeNotifier {
+  AppSettings._(this._prefs);
+
+  static Future<AppSettings> load() async => AppSettings._(await SharedPreferences.getInstance());
+
+  final SharedPreferences _prefs;""",
+         """class AppSettings extends ChangeNotifier {
+  AppSettings._(this._prefs, [this._icePasswords = const []]);
+
+  static const _secure = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock),
+  );
+
+  static Future<AppSettings> load() async {
+    final prefs = await SharedPreferences.getInstance();
+    var passwords = <String>[];
+    try {
+      final raw = await _secure.read(key: 'iceServerPasswords');
+      if (raw != null) passwords = (jsonDecode(raw) as List).cast<String>();
+    } catch (_) {
+      // No secure store (tests): passwords stay in memory for the session.
+    }
+    final s = AppSettings._(prefs, passwords);
+    // Migrate global TURN passwords out of plain preferences (older builds
+    // stored them there) into secure storage.
+    final stored = s._storedIceServers;
+    if (passwords.isEmpty && stored.any((e) => (e['pass'] ?? '').isNotEmpty)) {
+      s._icePasswords = [for (final e in stored) e['pass'] ?? ''];
+      s.iceServers = s.iceServers;
+    }
+    return s;
+  }
+
+  final SharedPreferences _prefs;
+
+  /// Global TURN passwords, kept in secure storage, aligned by index with
+  /// the (password-free) server list in preferences.
+  List<String> _icePasswords;"""),
+        ("""  /// Extra STUN / TURN servers: [{url, user, pass}].
+  List<Map<String, String>> get iceServers => (jsonDecode(_s('iceServers', '[]')) as List)
+      .map((e) => Map<String, String>.from(e as Map))
+      .toList();
+  set iceServers(List<Map<String, String>> v) => _set('iceServers', jsonEncode(v));""",
+         """  List<Map<String, String>> get _storedIceServers =>
+      (jsonDecode(_s('iceServers', '[]')) as List)
+          .map((e) => Map<String, String>.from(e as Map))
+          .toList();
+
+  /// Extra STUN / TURN servers: [{url, user, pass}]. Passwords live in
+  /// secure storage, never in plain preferences.
+  List<Map<String, String>> get iceServers => [
+        for (final (i, e) in _storedIceServers.indexed)
+          {
+            ...e,
+            'pass': (e['pass'] ?? '').isNotEmpty
+                ? e['pass']!
+                : (i < _icePasswords.length ? _icePasswords[i] : ''),
+          },
+      ];
+  set iceServers(List<Map<String, String>> v) {
+    _icePasswords = [for (final e in v) e['pass'] ?? ''];
+    _set('iceServers',
+        jsonEncode([for (final e in v) {...e, 'pass': ''}]));
+    () async {
+      try {
+        await _secure.write(
+            key: 'iceServerPasswords', value: jsonEncode(_icePasswords));
+      } catch (_) {}
+    }();
+  }"""),
+        ("String get recordingDir => _s('recordingDir', 'shared');",
+         "String get recordingDir => _s('recordingDir', 'private');"),
+        ("bool get traceSip => _b('traceSip', true);",
+         "bool get traceSip => _b('traceSip', false);"),
+        ("""  // Team
+  List<Watched> get watched""",
+         """  // Team
+
+  /// Follow presence for favourites/recent/contacts automatically.
+  /// Off by default: the provider otherwise learns which extensions are
+  /// being watched. Hand-added watched colleagues always apply.
+  bool get presenceOptIn => _b('presenceOptIn', false);
+  set presenceOptIn(bool v) => _set('presenceOptIn', v);
+
+  List<Watched> get watched"""),
+    ])
+    # Native/desktop config defaults must match.
+    sub("lib/desktop/engine_config.dart",
+        [("bool get traceSip => _b('traceSip', true);",
+          "bool get traceSip => _b('traceSip', false);")])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/EngineConfig.kt",
+        [('val traceSip get() = b("traceSip", true)',
+          'val traceSip get() = b("traceSip", false)')])
+    # Presence: only hand-added watched unless the user opted in.
+    sub("lib/sip/sip_service.dart", [
+        ("""    final targets = presenceTargets(
+      favourites: settings.favourites,
+      watched: settings.watched.map((w) => w.ext),
+      recent: recent,
+      contacts: contactNumbers(),
+      hidden: settings.hiddenExts,
+    );
+    if (!listEquals(targets, presenceList)) {
+      presenceList = targets;
+      notifyListeners();
+    }
+    await _bridge.setPresenceTargets(targets);""",
+         """    // The Contacts list still shows learned extensions; only the
+    // SUBSCRIBE traffic is gated. Without opt-in, only hand-added
+    // watched colleagues are subscribed.
+    final learned = presenceTargets(
+      favourites: settings.favourites,
+      watched: settings.watched.map((w) => w.ext),
+      recent: recent,
+      contacts: contactNumbers(),
+      hidden: settings.hiddenExts,
+    );
+    final targets = settings.presenceOptIn
+        ? learned
+        : presenceTargets(
+            favourites: const <String>{},
+            watched: settings.watched.map((w) => w.ext),
+            recent: const <String>[],
+            contacts: const <String>[],
+            hidden: settings.hiddenExts,
+          );
+    if (!listEquals(learned, presenceList)) {
+      presenceList = learned;
+      notifyListeners();
+    }
+    await _bridge.setPresenceTargets(targets);"""),
+    ])
+    # Settings UI: privacy section + clearer trace subtitle.
+    sub("lib/features/settings_screen.dart", [
+        ("        SettingsSection(title: 'historySection'.tr(), children: [",
+         """        SettingsSection(title: 'privacy'.tr(), children: [
+          _switch(context, Icons.visibility_outlined, t.info, 'presenceAuto'.tr(),
+              'presenceAutoSub'.tr(), s.presenceOptIn, (v) => s.presenceOptIn = v),
+        ]),
+        SettingsSection(title: 'historySection'.tr(), children: ["""),
+        ("_switch(context, Icons.swap_vert, t.purple, 'sipTrace'.tr(), 'restartNote'.tr(), s.traceSip,",
+         "_switch(context, Icons.swap_vert, t.purple, 'sipTrace'.tr(), 'sipTraceSub'.tr(), s.traceSip,"),
+    ])
+
+
+def trace_redaction():
+    sub("lib/desktop/engine_log.dart", [
+        ("  static void sip(String entry) => _sip.add(entry);",
+         """  /// Secrets never enter the trace, even when it is switched on:
+  /// Authorization digests, SDES keys and password fields are redacted
+  /// before storage, so a shared .log cannot leak them.
+  static String redact(String entry) => entry
+      .replaceAllMapped(
+          RegExp(r'^(Authorization|Proxy-Authorization):.*$',
+              multiLine: true, caseSensitive: false),
+          (m) => '${m[1]}: <redacted>')
+      .replaceAllMapped(RegExp(r'(a=crypto:\\d+ \\S+ inline:)\\S+'),
+          (m) => '${m[1]}<redacted>')
+      .replaceAllMapped(
+          RegExp(r'\\b(password|passwd|turn_pass|response)=("[^"]*"|[^,;\\s]+)',
+              caseSensitive: false),
+          (m) => '${m[1]}=<redacted>');
+
+  static void sip(String entry) => _sip.add(redact(entry));"""),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/EngineLog.kt", [
+        ('    @Synchronized\n    fun sip(entry: String) = sip.add(entry)',
+         """    /** Secrets never enter the trace, even when it is switched on. */
+    fun redact(entry: String): String = entry
+        .replace(Regex("(?im)^(Authorization|Proxy-Authorization):.*$"), "$1: <redacted>")
+        .replace(Regex("(a=crypto:\\\\d+ \\\\S+ inline:)\\\\S+"), "$1<redacted>")
+        .replace(Regex("(?i)\\b(password|passwd|turn_pass|response)=(\"[^\"]*\"|[^,;\\s]+)"), "$1=<redacted>")
+
+    @Synchronized
+    fun sip(entry: String) = sip.add(redact(entry))"""),
+    ])
+
+
+def transport_guard():
+    sub("lib/features/sign_in.dart", [
+        ("""  String transport = 'auto';
+  bool encrypt = false;""",
+         """  String transport = 'auto';
+
+  /// Explicit opt-in to plain UDP/TCP/WS in Auto mode. Without it Auto
+  /// only uses TLS/WSS and asks before any insecure connection.
+  bool allowInsecure = false;
+  bool encrypt = false;"""),
+        ("""  static bool encryptsOver(String transport) => transport == 'tls' || transport == 'wss' || transport == 'ws';""",
+         """  static bool encryptsOver(String transport) => transport == 'tls' || transport == 'wss';"""),
+        ("""  void setEncrypt(bool on) {""",
+         """  void setAllowInsecure(bool on) {
+    allowInsecure = on;
+    notifyListeners();
+  }
+
+  void setEncrypt(bool on) {"""),
+        ("""      tries = [for (final h in report.hits) _config(h.transport, url: h.url)];
+      // Nothing answered a check: the server may sit behind SIP DNS (SRV)
+      // records, which only a real sign-in follows.
+      if (tries.isEmpty) tries = [for (final t in const ['tls', 'tcp', 'udp']) _config(t)];""",
+         """      // Never silently downgrade: Auto tries secure transports only.
+      // Plain UDP/TCP/WS need the explicit opt-in, or a confirmation
+      // when nothing secure answered.
+      final secure = report.hits.where((h) => SignInOptions.encryptsOver(h.transport)).toList();
+      final insecure = report.hits.where((h) => !SignInOptions.encryptsOver(h.transport)).toList();
+      var hits = secure;
+      if (hits.isEmpty && insecure.isNotEmpty) {
+        if (_opts.allowInsecure || await _confirmInsecure(insecure.map((h) => h.transport).toList())) {
+          hits = insecure;
+        } else {
+          _ticker?.cancel();
+          if (live()) {
+            setState(() {
+              _stage = _Stage.form;
+              _error = 'insecureDeclined'.tr();
+            });
+          }
+          return;
+        }
+      }
+      tries = [for (final h in hits) _config(h.transport, url: h.url)];
+      // Nothing answered a check: the server may sit behind SIP DNS (SRV)
+      // records, which only a real sign-in follows. Still no silent
+      // downgrade: plain transports only with the opt-in.
+      if (tries.isEmpty) {
+        tries = [
+          _config('tls'),
+          if (_opts.allowInsecure) ...[_config('tcp'), _config('udp')],
+        ];
+      }"""),
+        ("""  static bool _refusal(RegProbe r)""",
+         """  /// Plain UDP/TCP/WS expose the password digest, messages and call
+  /// audio. Ask, every time, unless the user opted in in More options.
+  Future<bool> _confirmInsecure(List<String> transports) async {
+    if (!mounted) return false;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('insecureTitle'.tr()),
+        content: Text('insecureBody'.tr(
+            namedArgs: {'t': transports.map((t) => t.toUpperCase()).join(' / ')})),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text('cancel'.tr())),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text('insecureAllow'.tr())),
+        ],
+      ),
+    );
+    return ok ?? false;
+  }
+
+  static bool _refusal(RegProbe r)"""),
+        # More options: opt-in switch + warning for explicit plain choice.
+        ("""            const SizedBox(height: 14),
+            Divider(color: t.border, height: 1),
+            if (opts.canEncrypt) ...[""",
+         """            if (opts.transport == 'udp' || opts.transport == 'tcp' || opts.transport == 'ws') ...[
+              const SizedBox(height: 10),
+              Text('insecureWarning'.tr(),
+                  style: TextStyle(fontSize: 12.5, height: 1.35, color: t.danger)),
+            ],
+            if (opts.transport == 'auto')
+              sw('allowInsecure'.tr(), 'allowInsecureSub'.tr(), opts.allowInsecure,
+                  opts.setAllowInsecure),
+            const SizedBox(height: 14),
+            Divider(color: t.border, height: 1),
+            if (opts.canEncrypt) ...["""),
+    ])
+
+
+def share_guard():
+    sub("lib/core/accounts.dart", [
+        ("""  /// The provisioning JSON (Medut-SDK account format) for sharing this
+  /// account as a QR code. Includes the password.
+  String toProvisioning() => jsonEncode({
+        'name': name,
+        'uri': aor,
+        'password': password,""",
+         """  /// The provisioning JSON (Medut-SDK account format) for sharing this
+  /// account as a QR code. Passwords are excluded unless the user
+  /// explicitly opts in ([includeSecrets]).
+  String toProvisioning({bool includeSecrets = false}) => jsonEncode({
+        'name': name,
+        'uri': aor,
+        if (includeSecrets) 'password': password,"""),
+        ("        if (turnPass.isNotEmpty) 'turn_pass': turnPass,",
+         "        if (includeSecrets && turnPass.isNotEmpty) 'turn_pass': turnPass,"),
+    ])
+    sub("lib/features/account_edit.dart", [
+        ("""  Future<void> _shareQr() async {
+    final t = context.t;
+    final data = _d.build(_id).toProvisioning();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('shareAccount'.tr()),
+        content: SizedBox(
+          width: 260,
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.all(8),
+              child: QrImageView(data: data, size: 240),
+            ),
+            const SizedBox(height: 10),
+            Text('shareAccountWarn'.tr(), style: TextStyle(fontSize: 12, color: t.danger)),
+          ]),
+        ),
+        actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: Text('close'.tr()))],
+      ),
+    );
+  }""",
+         """  Future<void> _shareQr() async {
+    final t = context.t;
+    var includeSecrets = false;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final data = _d.build(_id).toProvisioning(includeSecrets: includeSecrets);
+          return AlertDialog(
+            title: Text('shareAccount'.tr()),
+            content: SizedBox(
+              width: 260,
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Container(
+                  color: Colors.white,
+                  padding: const EdgeInsets.all(8),
+                  child: QrImageView(data: data, size: 240),
+                ),
+                const SizedBox(height: 10),
+                Text(
+                    includeSecrets ? 'shareAccountWarn'.tr() : 'shareNoPassword'.tr(),
+                    style: TextStyle(
+                        fontSize: 12, color: includeSecrets ? t.danger : t.text2)),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: Text('shareIncludePassword'.tr(),
+                      style: const TextStyle(fontSize: 13)),
+                  value: includeSecrets,
+                  onChanged: (v) => setLocal(() => includeSecrets = v ?? false),
+                ),
+              ]),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx), child: Text('close'.tr()))
+            ],
+          );
+        },
+      ),
+    );
+  }"""),
+    ])
+
+
+def fonts():
+    # System fonts only: no runtime contact with Google Fonts.
+    sub("lib/core/theme.dart", [
+        ("import 'package:google_fonts/google_fonts.dart';\n", ""),
+        ("""TextStyle mono(BuildContext context, {double size = 11, Color? color, FontWeight? weight}) =>
+    GoogleFonts.ibmPlexMono(fontSize: size, color: color ?? context.t.text2, fontWeight: weight);""",
+         """TextStyle mono(BuildContext context, {double size = 11, Color? color, FontWeight? weight}) =>
+    TextStyle(
+        fontFamily: 'monospace',
+        fontSize: size,
+        color: color ?? context.t.text2,
+        fontWeight: weight);"""),
+        ("""  // IBM Plex Sans has no Arabic letters; Plex Sans Arabic covers Arabic and
+  // Persian. Chinese uses the system font.
+  final family = switch (language) {
+    'ar' || 'fa' => GoogleFonts.ibmPlexSansArabic().fontFamily,
+    _ => GoogleFonts.ibmPlexSans().fontFamily,
+  };
+  return base.copyWith(
+    textTheme: base.textTheme.apply(fontFamily: family, bodyColor: tk.text, displayColor: tk.text),""",
+         """  // System fonts only, so the app never contacts Google Fonts at
+  // runtime. Every platform's default covers Arabic, Persian and Chinese.
+  return base.copyWith(
+    textTheme: base.textTheme.apply(bodyColor: tk.text, displayColor: tk.text),"""),
+    ])
+    sub("pubspec.yaml", [("  google_fonts: ^8.2.1\n", "")])
+
+
+def recordings():
+    # No number/name in the filename, on either engine.
+    sub("lib/sip/sip_service.dart", [
+        ("""  /// A recording's file name, the way the phone's own call recorder names
+  /// them: who (number, then name when there is one) and when.
+  /// `201 Sara_261013_182405.wav`. Native names them the same way.
+  static String recordingName(String number, String name, DateTime at) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final when = '${two(at.year % 100)}${two(at.month)}${two(at.day)}_${two(at.hour)}${two(at.minute)}${two(at.second)}';
+    final who = {number.trim(), name.trim()}.where((x) => x.isNotEmpty).join(' ');
+    final safe = who.replaceAll(RegExp(r'[\\\\/:*?"<>|\\x00-\\x1f]+'), '_').replaceAll(RegExp(r'^[_\\s]+|[_\\s]+$'), '');
+    return '${safe.isEmpty ? 'call' : safe}_$when.wav';
+  }""",
+         """  /// A recording's file name: when only, never who. The number and name
+  /// stay in call history, not in a filename other apps can read.
+  /// `call_261013_182405.wav`. Native names them the same way.
+  static String recordingName(String number, String name, DateTime at) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    final when = '${two(at.year % 100)}${two(at.month)}${two(at.day)}_${two(at.hour)}${two(at.minute)}${two(at.second)}';
+    return 'call_$when.wav';
+  }"""),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/Recordings.kt", [
+        ("""    fun name(number: String, name: String, at: LocalDateTime = LocalDateTime.now()): String {
+        fun two(v: Int) = v.toString().padStart(2, '0')
+        val time = "${two(at.year % 100)}${two(at.monthValue)}${two(at.dayOfMonth)}_${two(at.hour)}${two(at.minute)}${two(at.second)}"
+        val who = linkedSetOf(number.trim(), name.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+        val safe = who.replace(Regex("[\\\\\\\\/:*?\\"<>|\\\\u0000-\\\\u001f]+"), "_").replace(Regex("^[_\\\\s]+|[_\\\\s]+$"), "")
+        return "${safe.ifEmpty { "call" }}_$time.wav"
+    }""",
+         """    fun name(number: String, name: String, at: LocalDateTime = LocalDateTime.now()): String {
+        // When only, never who: no number or name in the filename.
+        fun two(v: Int) = v.toString().padStart(2, '0')
+        val time = "${two(at.year % 100)}${two(at.monthValue)}${two(at.dayOfMonth)}_${two(at.hour)}${two(at.minute)}${two(at.second)}"
+        return "call_$time.wav"
+    }"""),
+    ])
+
+
+def db_permissions():
+    sub("lib/core/db.dart", [
+        ("import 'package:flutter/foundation.dart';",
+         "import 'dart:io';\n\nimport 'package:flutter/foundation.dart';"),
+        ("""    final db = await openDatabase(
+      p.join(dir, 'medut.db'),""",
+         """    final dbPath = p.join(dir, 'medut.db');
+    final db = await openDatabase(
+      dbPath,"""),
+        ("""    );
+    return LocalDb._(db);
+  }""",
+         """    );
+    await _restrictDbFile(dbPath);
+    return LocalDb._(db);
+  }
+
+  /// Call history and messages are unencrypted SQLite. On Windows the
+  /// file sits in the user profile; strip inherited ACLs so only the
+  /// signed-in user can read it (Android already excludes it from backup
+  /// and keeps it in app-private storage).
+  static Future<void> _restrictDbFile(String path) async {
+    if (!Platform.isWindows) return;
+    final user = Platform.environment['USERNAME'];
+    if (user == null || user.isEmpty) return;
+    try {
+      await Process.run('icacls', [path, '/inheritance:r', '/grant:r', '$user:F'])
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {
+      // Best effort: never block startup on ACL tooling.
+    }
+  }"""),
+    ])
+
+
+def localization():
+    path = APP / "assets/translations/en.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data.update({
+        "privacy": "Privacy",
+        "presenceAuto": "Follow presence automatically",
+        "presenceAutoSub": "Watch favourites, recent calls and contacts. Off: only people you added by hand. Your provider can see who you watch.",
+        "insecureTitle": "Insecure connection?",
+        "insecureBody": "This server only answered over {t}, which is not encrypted. Your password, messages and call audio could be read on the network. Connect anyway?",
+        "insecureAllow": "Connect anyway",
+        "insecureDeclined": "Not connected: this server offers no secure (TLS/WSS) connection. You can allow insecure connections in More options.",
+        "insecureWarning": "Warning: UDP/TCP/WS are not encrypted. Your password, messages and call audio can be read on the network.",
+        "allowInsecure": "Allow insecure connections",
+        "allowInsecureSub": "In Auto mode, also try plain UDP/TCP. Off: TLS/WSS only, and you are asked before any insecure connection.",
+        "shareIncludePassword": "Include password (not recommended)",
+        "shareNoPassword": "This code has no password. The other phone will ask for it when signing in.",
+        "sipTraceSub": "Off by default. When on, SIP messages are kept in memory with passwords and keys removed. Takes effect after restart.",
+        "transport_auto": "Auto (secure first)",
+        "connAutoSub": "Tries secure TLS and web links first. Plain UDP/TCP only if you allow them or confirm.",
+        "folderShared": "Phone storage",
+        "folderPrivate": "Inside the app only (default)",
+        "shareAccountWarn": "This code contains the account password in plain text. Show it only to people you trust.",
+        "accountJsonHelp": "Medut-SDK account format. Passwords are left out unless you include them when sharing.",
+        "iceSub": "Helps when there's no sound, or sound only one way. ICE off: no STUN/TURN is contacted. ICE on with no server set uses Google's public STUN.",
+    })
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8", newline="\n")
+
+
+def tests():
+    sub("test/sign_in_test.dart", [
+        ("""    await fill(tester, 'sip:201@pbx.example.com:5080', 'secret');
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();""",
+         """    await fill(tester, 'sip:201@pbx.example.com:5080', 'secret');
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    // Plain TCP needs explicit confirmation first: no silent downgrade.
+    expect(find.text('insecureTitle'), findsOneWidget);
+    expect(sip.tried, isEmpty);
+    await tester.tap(find.text('insecureAllow'));
+    await tester.pumpAndSettle();"""),
+        ("""    expect(sip.tried.map((c) => c.transport), ['tls', 'tcp', 'udp']);
+    expect(find.text('failNoAnswerTitle'), findsOneWidget);
+    expect(find.text('fixWebLink'), findsOneWidget);
+    expect(find.textContaining('REG  UDP'), findsOneWidget);""",
+         """    expect(sip.tried.map((c) => c.transport), ['tls'],
+        reason: 'no silent downgrade to plain TCP/UDP');
+    expect(find.text('failNoAnswerTitle'), findsOneWidget);
+    expect(find.text('fixWebLink'), findsOneWidget);
+    expect(find.textContaining('REG  TLS'), findsOneWidget);"""),
+        ("""    await fill(tester, '201@pbx.example.com', 'secret');
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    expect(sip.tried.single.mediaEnc, 'none');""",
+         """    await fill(tester, '201@pbx.example.com', 'secret');
+    await tester.tap(find.byType(FilledButton));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('insecureAllow'));
+    await tester.pumpAndSettle();
+    expect(sip.tried.single.mediaEnc, 'none');"""),
+    ])
+    sub("test/account_edit_test.dart", [
+        ("""  test('recordings are named like the phone recorder: who, then when', () {
+    final at = DateTime(2026, 10, 13, 18, 24, 5);
+    expect(SipService.recordingName('201', 'Sara', at), '201 Sara_261013_182405.wav');
+    expect(SipService.recordingName('201', '201', at), '201_261013_182405.wav');
+    expect(SipService.recordingName('sip:a/b', '', at), 'sip_a_b_261013_182405.wav');
+    expect(SipService.recordingName('*43', '', at), '43_261013_182405.wav');
+  });""",
+         """  test('recording names carry when, never who', () {
+    final at = DateTime(2026, 10, 13, 18, 24, 5);
+    expect(SipService.recordingName('201', 'Sara', at), 'call_261013_182405.wav');
+    expect(SipService.recordingName('sip:a/b', '', at), 'call_261013_182405.wav');
+  });"""),
+    ])
+    sub("test/core_test.dart", [
+        ("expect(jsonDecode(read[export]!.toProvisioning()), jsonDecode(export));",
+         "expect(jsonDecode(read[export]!.toProvisioning(includeSecrets: true)), jsonDecode(export));"),
+    ])
+    write("test/privacy_test.dart", """import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shadow_sip/core/accounts.dart';
+import 'package:shadow_sip/core/settings.dart';
+import 'package:shadow_sip/desktop/engine_log.dart';
+import 'package:shadow_sip/features/sign_in.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('privacy defaults: trace off, presence opt-in off, recordings private',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final s = await AppSettings.load();
+    expect(s.traceSip, isFalse);
+    expect(s.presenceOptIn, isFalse);
+    expect(s.recordingDir, 'private');
+  });
+
+  test('global TURN passwords are not kept in plain preferences', () async {
+    SharedPreferences.setMockInitialValues({});
+    final s = await AppSettings.load();
+    s.iceServers = [
+      {'url': 'turn:turn.example.com', 'user': 'u', 'pass': 'secret'}
+    ];
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('iceServers'), isNot(contains('secret')));
+    expect(s.iceServers.single['pass'], 'secret',
+        reason: 'still available to the engine from secure storage/memory');
+  });
+
+  test('SIP trace redacts authorization, SDES keys and passwords', () {
+    final entry = 'INVITE sip:201@pbx SIP/2.0\\r\\n'
+        'Authorization: Digest username="201", response="abc123"\\r\\n'
+        'a=crypto:1 AES_CM_128_HMAC_SHA1_80 inline:xyzsecret\\r\\n'
+        'password=hunter2';
+    final out = EngineLog.redact(entry);
+    expect(out, isNot(contains('abc123')));
+    expect(out, isNot(contains('xyzsecret')));
+    expect(out, isNot(contains('hunter2')));
+    expect(out, contains('<redacted>'));
+  });
+
+  test('account share excludes passwords unless explicitly included', () {
+    const a = SipAccountConfig(
+        id: 'a',
+        name: 'Office',
+        user: '201',
+        domain: 'pbx.example.com',
+        password: 'pw',
+        turnPass: 'tp');
+    final shared = jsonDecode(a.toProvisioning()) as Map<String, dynamic>;
+    expect(shared.containsKey('password'), isFalse);
+    expect(shared.containsKey('turn_pass'), isFalse);
+    final full =
+        jsonDecode(a.toProvisioning(includeSecrets: true)) as Map<String, dynamic>;
+    expect(full['password'], 'pw');
+    expect(full['turn_pass'], 'tp');
+  });
+
+  test('only TLS/WSS count as secure transports', () {
+    expect(SignInOptions.encryptsOver('tls'), isTrue);
+    expect(SignInOptions.encryptsOver('wss'), isTrue);
+    expect(SignInOptions.encryptsOver('ws'), isFalse);
+    expect(SignInOptions.encryptsOver('tcp'), isFalse);
+    expect(SignInOptions.encryptsOver('udp'), isFalse);
+    expect(SignInOptions().allowInsecure, isFalse);
+  });
+}
+""")
+
+
+def main():
+    if not (APP / "pubspec.yaml").exists():
+        raise SystemExit("App submodule missing; clone with --recurse-submodules")
+    materialize_assets()
+    branding()
+    logo()
+    privacy_settings()
+    trace_redaction()
+    transport_guard()
+    share_guard()
+    fonts()
+    recordings()
+    db_permissions()
+    localization()
+    tests()
+    if missing:
+        print("WARNING, anchors not applied:")
+        for m in missing:
+            print(" -", m)
+        raise SystemExit(1)
+    print("Shadow-SIP branding, logo and privacy fixes applied.")
+
+
+if __name__ == "__main__":
+    main()
