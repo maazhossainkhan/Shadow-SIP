@@ -511,14 +511,20 @@ def trace_redaction():
     ])
     sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/EngineLog.kt", [
         ('    @Synchronized\n    fun sip(entry: String) = sip.add(entry)',
-         """    /** Secrets never enter the trace, even when it is switched on. */
+         '''    /** Secrets never enter the trace, even when it is switched on. */
     fun redact(entry: String): String = entry
-        .replace(Regex("(?im)^(Authorization|Proxy-Authorization):.*\\$"), "\\$1: <redacted>")
-        .replace(Regex("(a=crypto:\\\\d+ \\\\S+ inline:)\\\\S+"), "\\$1<redacted>")
-        .replace(Regex("(?i)\\\\b(password|passwd|turn_pass|response)=(\"[^\"]*\"|[^,;\\\\s]+)"), "\\$1=<redacted>")
+        .replace(Regex("""(?im)^(Authorization|Proxy-Authorization):.*$""")) {
+            "${it.groupValues[1]}: <redacted>"
+        }
+        .replace(Regex("""(a=crypto:\\d+ \\S+ inline:)\\S+""")) {
+            "${it.groupValues[1]}<redacted>"
+        }
+        .replace(Regex("""(?i)\\b(password|passwd|turn_pass|response)=("[^"]*"|[^,;\\s]+)""")) {
+            "${it.groupValues[1]}=<redacted>"
+        }
 
     @Synchronized
-    fun sip(entry: String) = sip.add(redact(entry))"""),
+    fun sip(entry: String) = sip.add(redact(entry))'''),
     ])
 
 
