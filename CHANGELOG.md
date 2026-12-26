@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Windows bug audit fixes: SIP-address dashes no longer vanish while
+  typing, long pastes truncate instead of being rejected, rapid
+  Enter/call taps cannot dial twice, the dialpad no longer steals
+  keyboard focus after every call, minimising/hiding while a call
+  rings now shows the ringing card, and relaunching during start-up
+  reliably brings the window up.
 - Fixed the app staying invisible after an incoming call: the ringing
   card could save a minimised window's off-screen bounds and restore
   them afterwards, so tray/taskbar clicks appeared to do nothing. Tray

@@ -862,7 +862,8 @@ def dialpad_editing():
          """  void initState() {
     super.initState();
     _controller.addListener(_syncNumber);
-    if (isDesktop) {
+    if (_autoFocus) {
+      _focusedOnce = true;
       // Ready to type as soon as the dialpad opens on a computer.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _focus.requestFocus();
@@ -911,11 +912,13 @@ def dialpad_editing():
     final sel = value.selection.isValid
         ? value.selection
         : TextSelection.collapsed(offset: value.text.length);
-    final next = value.text.replaceRange(sel.start, sel.end, text);
-    if (next.length > 64) return;
+    final room = 64 - (value.text.length - (sel.end - sel.start));
+    if (room <= 0) return;
+    final insert = text.length > room ? text.substring(0, room) : text;
+    final next = value.text.replaceRange(sel.start, sel.end, insert);
     _controller.value = TextEditingValue(
       text: next,
-      selection: TextSelection.collapsed(offset: sel.start + text.length),
+      selection: TextSelection.collapsed(offset: sel.start + insert.length),
     );
     _focus.requestFocus();
   }
@@ -934,7 +937,11 @@ def dialpad_editing():
     if (lower.startsWith('sip:') || lower.startsWith('tel:')) {
       text = text.substring(4).trim();
     }
-    if (text.contains('@')) return text.replaceAll(RegExp(r'\\s+'), '');
+    // Letters mean a SIP address is being typed (the @ may not be
+    // there yet): keep dashes, drop only whitespace.
+    if (text.contains('@') || RegExp(r'[A-Za-z]').hasMatch(text)) {
+      return text.replaceAll(RegExp(r'\\s+'), '');
+    }
     return text.replaceAll(RegExp(r'[\\s\\-()]'), '');
   }
 
@@ -967,6 +974,32 @@ def dialpad_editing():
     }
     _focus.requestFocus();
   }"""),
+        ("  String? _accountId;",
+         """  String? _accountId;
+  bool _calling = false;
+
+  /// The wide layout rebuilds the dialpad after every call; only the
+  /// first build (or the full-screen keypad) grabs keyboard focus, so
+  /// it never steals typing from a chat or search field.
+  static bool _focusedOnce = false;
+  late final bool _autoFocus =
+      isDesktop && (widget.onClose != null || !_focusedOnce);"""),
+        ("""  Future<void> _call() async {
+    final sip = ref.read(sipProvider);""",
+         """  Future<void> _call() async {
+    if (_calling) return; // rapid Enter/taps must not dial twice
+    _calling = true;
+    try {
+      await _callOnce();
+    } finally {
+      _calling = false;
+    }
+  }
+
+  Future<void> _callOnce() async {
+    final sip = ref.read(sipProvider);"""),
+        ("          onLongPress: _paste,",
+         "          onLongPress: isDesktop ? null : _paste,"),
         ("      if (last != null) setState(() => _number = last.number);",
          "      if (last != null) _setNumber(last.number);"),
         ("    if (sip.hasCall) setState(() => _number = '');",
@@ -997,12 +1030,15 @@ def dialpad_editing():
                   child: TextField(
                     controller: _controller,
                     focusNode: _focus,
-                    autofocus: isDesktop,
+                    autofocus: _autoFocus,
                     textAlign: TextAlign.center,
                     textDirection: ui.TextDirection.ltr,
                     keyboardType: TextInputType.text,
                     textInputAction: TextInputAction.go,
-                    inputFormatters: const [_DestinationFormatter()],
+                    inputFormatters: [
+                      LengthLimitingTextInputFormatter(64),
+                      const _DestinationFormatter(),
+                    ],
                     style: mono(context,
                         size: _number.length <= 12
                             ? 36
@@ -1358,6 +1394,13 @@ def tests():
     await tester.enterText(find.byType(TextField), 'sip:201@pbx.example.com');
     await tester.pump();
     expect(find.text('201@pbx.example.com'), findsOneWidget);
+    // Dashes in a SIP address survive, even before the @ is typed.
+    await tester.enterText(find.byType(TextField), 'my-ext');
+    await tester.pump();
+    expect(find.text('my-ext'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'my-ext@pbx.example.com');
+    await tester.pump();
+    expect(find.text('my-ext@pbx.example.com'), findsOneWidget);
     // Paste button inserts the cleaned clipboard number.
     await tester.enterText(find.byType(TextField), '');
     await tester.pump();
@@ -1448,6 +1491,64 @@ void main() {
 """)
 
 
+def windows_audit_fixes():
+    """Windows bug audit (2026-12-26) on the paths Boss uses: dialpad
+    editing, tray/taskbar restore, incoming-call window, single instance.
+    - Typing a SIP address lost dashes before the @ was typed.
+    - A long paste was rejected whole instead of truncated; Ctrl+V had
+      no length limit at all.
+    - Rapid Enter/call taps could dial twice.
+    - The dialpad grabbed keyboard focus every time it was rebuilt
+      (after every call in the wide layout), stealing it from chats.
+    - Long-press paste fought mouse text selection on desktop.
+    - Minimising/hiding to tray while a call rang in the app left no
+      ringing card, so the call could be missed.
+    - A second launch during start-up found no window yet and exited
+      without bringing the app up."""
+    sub("lib/desktop/desktop_shell.dart", [
+        ("""  @override
+  void onWindowRestore() {
+    if (mode.value == WindowMode.normal) unawaited(_ensureUsableBounds());
+  }""",
+         """  @override
+  void onWindowRestore() {
+    if (mode.value == WindowMode.normal) unawaited(_ensureUsableBounds());
+  }
+
+  @override
+  void onWindowMinimize() {
+    // Minimised while a call rings in the app: show the ringing card,
+    // or the call is missed with no sign of it.
+    if (_wantRing && mode.value == WindowMode.normal) unawaited(_ringing(true));
+  }"""),
+        ("""    if (_trayUp && await _hasTray()) {
+      await windowManager.hide();
+    } else {
+      await windowManager.minimize();
+    }
+  }""",
+         """    if (_trayUp && await _hasTray()) {
+      await windowManager.hide();
+    } else {
+      await windowManager.minimize();
+    }
+    // Hidden while a call rings in the app: the card takes over.
+    if (_wantRing && mode.value == WindowMode.normal) unawaited(_ringing(true));
+  }"""),
+    ])
+    sub("windows/runner/main.cpp", [
+        ("""  HWND existing = ::FindWindowW(L"SHADOW_SIP_PHONE_WINDOW", nullptr);
+  if (existing == nullptr) return false;""",
+         """  // The first instance may still be starting (mutex held, window not
+  // created yet): wait briefly instead of exiting without showing it.
+  HWND existing = nullptr;
+  for (int i = 0; i < 20 && existing == nullptr; i++) {
+    existing = ::FindWindowW(L"SHADOW_SIP_PHONE_WINDOW", nullptr);
+    if (existing == nullptr) ::Sleep(100);
+  }
+  if (existing == nullptr) return false;"""),
+    ])
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -1465,6 +1566,7 @@ def main():
     dialpad_editing()
     window_restore()
     tests()
+    windows_audit_fixes()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
