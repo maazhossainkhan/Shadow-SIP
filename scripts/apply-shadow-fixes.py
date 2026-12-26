@@ -1353,6 +1353,80 @@ def tests():
     expect(SipService.recordingName('sip:a/b', '', at), 'call_261013_182405.wav');
   });"""),
     ])
+
+    # Fast shutdown: Quit must not block on SIP unregister/network
+    # timeouts or engine teardown. Cleanup runs in parallel, each
+    # step bounded; the window/tray vanish first and a hard exit
+    # backstop guarantees prompt close.
+    sub("lib/desktop/engine.dart", [
+        ("""  /// Unregisters everything and stops the stack (Quit).
+  Future<void> shutdown() async {
+    _statusTick?.cancel();
+    await DesktopRinger.stop();
+    for (final c in calls.toList()) {
+      await _quiet(() => c.call.hangup());
+    }
+    for (final id in runtimes.keys.toList()) {
+      await _destroy(id);
+    }
+    await _quiet(() async => _sdk?.shutdown());
+    _sdk = null;
+  }""",
+         """  /// Unregisters everything and stops the stack (Quit), bounded:
+  /// network waits (hangup/unregister) run in parallel with short
+  /// timeouts so closing never hangs on a dead server.
+  Future<void> shutdown() async {
+    _statusTick?.cancel();
+    Future<void> bounded(Future<void> f, int ms) =>
+        f.timeout(Duration(milliseconds: ms), onTimeout: () {});
+    await bounded(DesktopRinger.stop(), 300);
+    await bounded(
+        Future.wait([
+          for (final c in calls.toList()) _quiet(() => c.call.hangup()),
+        ]),
+        600);
+    await bounded(
+        Future.wait([
+          for (final id in runtimes.keys.toList()) _destroy(id),
+        ]),
+        800);
+    await bounded(_quiet(() async => _sdk?.shutdown()), 800);
+    _sdk = null;
+  }"""),
+    ])
+    sub("lib/desktop/desktop_shell.dart", [
+        ("""  /// Unregisters every account, then closes the app (tray › Quit).
+  Future<void> quit() async {
+    _quitting = true;
+    await _notes?.cancelAll();
+    await _engine.shutdown();
+    if (_trayUp) await trayManager.destroy();
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
+  }""",
+         """  /// Closes the app fast (tray › Quit): window and tray vanish at
+  /// once, cleanup is bounded, and a hard exit backstop runs if any
+  /// teardown step stalls.
+  Future<void> quit() async {
+    if (_quitting) return;
+    _quitting = true;
+    Timer(const Duration(milliseconds: 2500), () => exit(0));
+    unawaited(windowManager.hide());
+    if (_trayUp) unawaited(trayManager.destroy());
+    try {
+      await _notes?.cancelAll().timeout(const Duration(milliseconds: 300),
+          onTimeout: () {});
+    } catch (_) {}
+    try {
+      await _engine
+          .shutdown()
+          .timeout(const Duration(milliseconds: 1800), onTimeout: () {});
+    } catch (_) {}
+    await windowManager.setPreventClose(false);
+    await windowManager.destroy();
+    exit(0);
+  }"""),
+    ])
     sub("test/core_test.dart", [
         ("expect(jsonDecode(read[export]!.toProvisioning()), jsonDecode(export));",
          "expect(jsonDecode(read[export]!.toProvisioning(includeSecrets: true)), jsonDecode(export));"),

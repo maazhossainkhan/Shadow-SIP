@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Quit/close is fast now: window and tray vanish immediately,
+  hangup/unregister/engine teardown run in parallel with short
+  timeouts, and a hard exit backstop prevents hanging on a dead
+  server.
 - Merged calls now truly bridge audio on Windows: each remote party
   hears the local microphone plus the other party (mix-minus in the
   Medut SDK, inactive outside a merge; original single-call audio and
