@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Dialpad destination is now an editable field: type with a computer
+  keyboard, paste (Ctrl+V or the paste button), copy (Ctrl+C or the copy
+  button), select all, edit at the cursor and press Enter to call. Pasted
+  numbers are cleaned of spaces/dashes/parentheses; SIP addresses stay
+  intact.
 - Full Shadow SIP branding (Windows exe/installer, sign-in, tray, SIP
   User-Agent, call links, notifications) and new logo on Android, Windows,
   Linux, iOS and in-app.

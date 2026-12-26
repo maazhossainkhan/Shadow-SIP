@@ -841,6 +841,221 @@ def localization():
                     encoding="utf-8", newline="\n")
 
 
+def dialpad_editing():
+    """Editable dialpad destination: physical keyboard typing, Ctrl+V paste,
+    Ctrl+C copy, Ctrl+A, cursor editing and Enter-to-call, with the
+    on-screen keypad inserting at the cursor. Paste/typing is cleaned
+    (sip:/tel: prefix, spaces/dashes/parentheses) without corrupting SIP
+    addresses."""
+    sub("lib/features/dialer.dart", [
+        ("""class _DialerScreenState extends ConsumerState<DialerScreen> {
+  String _number = '';""",
+         """class _DialerScreenState extends ConsumerState<DialerScreen> {
+  String _number = '';
+  // Editable destination: physical keyboard, Ctrl+V/C/A and cursor editing
+  // all work through this controller; the on-screen keypad inserts into it.
+  final _controller = TextEditingController();
+  final _focus = FocusNode();"""),
+        ("""  void initState() {
+    super.initState();
+    _loadRecent();""",
+         """  void initState() {
+    super.initState();
+    _controller.addListener(_syncNumber);
+    if (isDesktop) {
+      // Ready to type as soon as the dialpad opens on a computer.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _focus.requestFocus();
+      });
+    }
+    _loadRecent();"""),
+        ("""  void dispose() {
+    _db.removeListener(_loadRecent);
+    super.dispose();
+  }""",
+         """  void dispose() {
+    _db.removeListener(_loadRecent);
+    _controller.removeListener(_syncNumber);
+    _controller.dispose();
+    _focus.dispose();
+    super.dispose();
+  }"""),
+        ("""  void _press(String d) {
+    HapticFeedback.selectionClick();
+    setState(() => _number = (_number + d).length > 40 ? _number : _number + d);
+  }
+
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim() ?? '';
+    if (text.isNotEmpty) setState(() => _number = text);
+  }""",
+         """  void _syncNumber() {
+    if (_controller.text != _number && mounted) {
+      setState(() => _number = _controller.text);
+    }
+  }
+
+  /// Set the whole destination (match fill, redial, clear), cursor at end.
+  void _setNumber(String value) {
+    _controller.value = TextEditingValue(
+      text: value,
+      selection: TextSelection.collapsed(offset: value.length),
+    );
+    if (mounted) setState(() => _number = value);
+  }
+
+  /// Insert at the cursor, replacing any selection (keypad and paste).
+  void _insert(String text) {
+    final value = _controller.value;
+    final sel = value.selection.isValid
+        ? value.selection
+        : TextSelection.collapsed(offset: value.text.length);
+    final next = value.text.replaceRange(sel.start, sel.end, text);
+    if (next.length > 64) return;
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: sel.start + text.length),
+    );
+    _focus.requestFocus();
+  }
+
+  void _press(String d) {
+    HapticFeedback.selectionClick();
+    _insert(d);
+  }
+
+  /// Clean a typed/pasted destination: drop a sip:/tel: prefix and
+  /// whitespace; spaces/dashes/parentheses go too, but only for plain phone
+  /// numbers so SIP addresses (which may contain dashes) stay intact.
+  static String cleanDestination(String raw) {
+    var text = raw.trim();
+    final lower = text.toLowerCase();
+    if (lower.startsWith('sip:') || lower.startsWith('tel:')) {
+      text = text.substring(4).trim();
+    }
+    if (text.contains('@')) return text.replaceAll(RegExp(r'\\s+'), '');
+    return text.replaceAll(RegExp(r'[\\s\\-()]'), '');
+  }
+
+  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = cleanDestination(data?.text ?? '');
+    if (text.isNotEmpty) _insert(text);
+  }
+
+  Future<void> _copy() async {
+    if (_number.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: _number));
+    _focus.requestFocus();
+  }
+
+  void _backspace() {
+    final value = _controller.value;
+    final sel = value.selection;
+    if (!sel.isValid || (sel.isCollapsed && sel.start == 0)) {
+      if (value.text.isNotEmpty) {
+        _setNumber(value.text.substring(0, value.text.length - 1));
+      }
+    } else if (!sel.isCollapsed) {
+      _insert('');
+    } else {
+      _controller.value = TextEditingValue(
+        text: value.text.replaceRange(sel.start - 1, sel.start, ''),
+        selection: TextSelection.collapsed(offset: sel.start - 1),
+      );
+    }
+    _focus.requestFocus();
+  }"""),
+        ("      if (last != null) setState(() => _number = last.number);",
+         "      if (last != null) _setNumber(last.number);"),
+        ("    if (sip.hasCall) setState(() => _number = '');",
+         "    if (sip.hasCall) _setNumber('');"),
+        ("                      onFill: (n) => setState(() => _number = n),",
+         "                      onFill: _setNumber,"),
+        ("                        if (mounted) setState(() => _number = '');",
+         "                        if (mounted) _setNumber('');"),
+        ("""            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Text(_number.isEmpty ? ' ' : _number,
+                    textDirection: ui.TextDirection.ltr,
+                    style: mono(context, size: 36, weight: FontWeight.w500, color: t.text)),
+              ),
+            ),""",
+         """            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(children: [
+                IconButton(
+                  tooltip: 'paste'.tr(),
+                  icon: const Icon(Icons.content_paste, size: 20),
+                  color: t.text2,
+                  onPressed: _paste,
+                ),
+                Expanded(
+                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focus,
+                    autofocus: isDesktop,
+                    textAlign: TextAlign.center,
+                    textDirection: ui.TextDirection.ltr,
+                    keyboardType: TextInputType.text,
+                    textInputAction: TextInputAction.go,
+                    inputFormatters: const [_DestinationFormatter()],
+                    style: mono(context,
+                        size: _number.length <= 12
+                            ? 36
+                            : (_number.length <= 18 ? 28 : 22),
+                        weight: FontWeight.w500,
+                        color: t.text),
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(vertical: 4),
+                    ),
+                    onSubmitted: (_) => _call(),
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'copy'.tr(),
+                  icon: const Icon(Icons.content_copy, size: 20),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : _copy,
+                ),
+              ]),
+            ),"""),
+        ("""        onBackspace: _number.isEmpty ? null : () => setState(() => _number = _number.substring(0, _number.length - 1)),
+        onClear: () => setState(() => _number = ''),""",
+         """        onBackspace: _number.isEmpty ? null : _backspace,
+        onClear: () => _setNumber(''),"""),
+        ("class _AccountPill extends StatelessWidget {",
+         """/// Cleans typed/pasted destinations as they land in the field, keeping
+/// the cursor after the cleaned text that was before it.
+class _DestinationFormatter extends TextInputFormatter {
+  const _DestinationFormatter();
+
+  @override
+  TextEditingValue formatEditUpdate(
+      TextEditingValue oldValue, TextEditingValue newValue) {
+    final cleaned = _DialerScreenState.cleanDestination(newValue.text);
+    if (cleaned == newValue.text) return newValue;
+    final before = newValue.selection.end.clamp(0, newValue.text.length);
+    final cursor =
+        _DialerScreenState.cleanDestination(newValue.text.substring(0, before))
+            .length
+            .clamp(0, cleaned.length);
+    return TextEditingValue(
+      text: cleaned,
+      selection: TextSelection.collapsed(offset: cursor),
+    );
+  }
+}
+
+class _AccountPill extends StatelessWidget {"""),
+    ])
+
+
 def tests():
     sub("test/sign_in_test.dart", [
         ("""    await fill(tester, 'sip:201@pbx.example.com:5080', 'secret');
@@ -891,6 +1106,59 @@ def tests():
     sub("test/core_test.dart", [
         ("expect(jsonDecode(read[export]!.toProvisioning()), jsonDecode(export));",
          "expect(jsonDecode(read[export]!.toProvisioning(includeSecrets: true)), jsonDecode(export));"),
+    ])
+    sub("test/keypad_test.dart", [
+        ("""  testWidgets('a failed account says why under the header', (tester) async {
+    await pump(tester, const Size(360, 640), status: RegStatus.failed);
+    expect(find.text('regFailed'), findsOneWidget);
+  });
+}""",
+         """  testWidgets('a failed account says why under the header', (tester) async {
+    await pump(tester, const Size(360, 640), status: RegStatus.failed);
+    expect(find.text('regFailed'), findsOneWidget);
+  });
+
+  testWidgets('destination field: keyboard typing, paste, copy, keypad sync',
+      (tester) async {
+    String? copied;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.getData') {
+        return {'text': '01712 345-678'};
+      }
+      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    await pump(tester, const Size(412, 915));
+    // Typed/pasted phone numbers are cleaned of spaces and dashes.
+    await tester.enterText(find.byType(TextField), '+880 1712-345678');
+    await tester.pump();
+    expect(find.text('+8801712345678'), findsOneWidget);
+    // Copy button puts the destination on the clipboard.
+    await tester.tap(find.byTooltip('copy'));
+    await tester.pump();
+    expect(copied, '+8801712345678');
+    // SIP addresses keep their form; only the sip: prefix is dropped.
+    await tester.enterText(find.byType(TextField), 'sip:201@pbx.example.com');
+    await tester.pump();
+    expect(find.text('201@pbx.example.com'), findsOneWidget);
+    // Paste button inserts the cleaned clipboard number.
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    await tester.tap(find.byTooltip('paste'));
+    await tester.pump();
+    expect(find.text('01712345678'), findsOneWidget);
+    // On-screen keypad and backspace stay in sync with the field.
+    await tester.tap(find.text('5').first);
+    await tester.pump();
+    expect(find.text('017123456785'), findsOneWidget);
+    await tester.tap(find.byTooltip('delete'));
+    await tester.pump();
+    expect(find.text('01712345678'), findsOneWidget);
+  });
+}"""),
     ])
     write("test/privacy_test.dart", """import 'dart:convert';
 
@@ -980,6 +1248,7 @@ def main():
     recordings()
     db_permissions()
     localization()
+    dialpad_editing()
     tests()
     if missing:
         print("WARNING, anchors not applied:")
