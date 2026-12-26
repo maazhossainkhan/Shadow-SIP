@@ -1527,7 +1527,11 @@ static void conf_tx_mix(struct mdt_audio *a, struct auframe *af)
 """      // Real cross-audio bridging in the SDK mixer: each remote party
       // hears the local mic plus the other party (mix-minus). Shared
       // WASAPI alone only let the local user hear both.
-      await _sdk?.setConference(true);
+      try {
+        await _sdk?.setConference(true);
+      } catch (_) {
+        _notice('Audio bridging unavailable in this build; merged parties may not hear each other.');
+      }
       localConference = true;""",
         "merge enables SDK mixer")
 
