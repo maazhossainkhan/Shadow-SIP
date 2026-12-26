@@ -20,6 +20,28 @@ def replace_once(path: Path, old: str, new: str, label: str, marker: str = "") -
 
 
 def patch_sdk() -> None:
+    # vcpkg static zlib naming varies by version/triplet: libzs.lib, zs.lib
+    # or zlib.lib. Pick the first that exists instead of assuming one name.
+    replace_once(SDK / "scripts/build-windows.ps1",
+"""# Check for zlib - vcpkg names it differently for static builds
+$ZlibLib = Join-Path $VcpkgLibs "zlib.lib"
+if (-not (Test-Path $ZlibLib)) {
+    # Try the static naming convention (zs.lib for static)
+    $ZlibLib = Join-Path $VcpkgLibs "zs.lib"
+}""",
+"""# Check for zlib - vcpkg names it differently for static builds
+$ZlibLib = $null
+foreach ($ZlibName in @("libzs.lib", "zs.lib", "zlib.lib")) {
+    $ZlibCandidate = Join-Path $VcpkgLibs $ZlibName
+    if (Test-Path $ZlibCandidate) {
+        $ZlibLib = $ZlibCandidate
+        break
+    }
+}
+if (-not $ZlibLib) {
+    $ZlibLib = Join-Path $VcpkgLibs "libzs.lib"
+}""", "windows zlib library name variants")
+
     c = SDK / "src/audio/external.c"
     replace_once(c,
 """#include "../core/medut_internal.h" """.rstrip(),
