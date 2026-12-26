@@ -14,7 +14,7 @@ $pubspec = $pubspec -replace '(?m)^description:.*$', 'description: "Shadow-SIP â
 $pubspec = $pubspec -replace '(?m)^version:.*$', 'version: 0.2.0+7'
 [System.IO.File]::WriteAllText($pubspecPath, $pubspec, $utf8)
 
-$extensions = @(".dart", ".kt", ".json", ".kts", ".xml", ".cpp", ".h", ".iss", ".properties")
+$extensions = @(".dart", ".kt", ".json", ".kts", ".xml", ".cpp", ".h", ".iss", ".properties", ".txt", ".rc")
 Get-ChildItem -Path $app -Recurse -File | Where-Object { $extensions -contains $_.Extension.ToLowerInvariant() } | ForEach-Object {
     $path = $_.FullName
     $relative = [System.IO.Path]::GetRelativePath($app, $path).Replace('\', '/')
@@ -42,7 +42,8 @@ Get-ChildItem -Path $app -Recurse -File | Where-Object { $extensions -contains $
     if ($relative -eq "windows/installer.iss") {
         $updated = [regex]::Replace($updated, '(?<![A-Za-z0-9_])Medut(?![-A-Za-z0-9_])', 'Shadow-SIP')
         $updated = $updated.Replace('"Shadow-SIP.CallLink"', '"ShadowSIP.CallLink"')
-        $updated = $updated.Replace('"medut.exe"', '"shadow_sip.exe"')
+        $updated = $updated.Replace('medut.exe', 'shadow_sip.exe')
+        $updated = $updated.Replace('medut-{#AppVersion}', 'shadow-sip-{#AppVersion}')
         $updated = $updated.Replace('6B9A2E4C-3F1D-4C55-9E2A-6D0B7C1F8A31', 'A7D8B381-DC3C-4F0C-95EC-DF31DAA6E651')
         $updated = $updated.Replace('https://github.com/Ibrahimgamal99/medut-softphone', 'https://github.com/maazhossainkhan/Shadow-SIP')
     }
