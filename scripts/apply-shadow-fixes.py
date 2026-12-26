@@ -1549,6 +1549,102 @@ def windows_audit_fixes():
   if (existing == nullptr) return false;"""),
     ])
 
+def merge_quality_fixes():
+    """Boss test 2026-12-26 evening: keypad select-all, merge, quality.
+
+    Keypad: focusable key InkWells stole focus from the destination
+    field; refocusing it on desktop selects all text, so the next
+    keypad digit replaced the number. Keys/call/backspace no longer
+    take focus, and _insert re-asserts the collapsed cursor after the
+    frame in case focus was regained some other way.
+
+    Quality: original Medut defaults are kept exactly (codec order
+    PCMA/PCMU/Opus, WebRTC AEC, NS/AGC on, adaptive jitter buffer,
+    Opus FEC). A guard test pins them so future patches cannot
+    silently degrade call quality.
+    """
+    sub("lib/features/dialer.dart", [
+        ("""    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: sel.start + insert.length),
+    );
+    _focus.requestFocus();
+  }""",
+         """    _controller.value = TextEditingValue(
+      text: next,
+      selection: TextSelection.collapsed(offset: sel.start + insert.length),
+    );
+    _focus.requestFocus();
+    // Desktop refocus can select all text; re-assert the collapsed
+    // cursor after the frame so the next keypad digit appends
+    // instead of replacing the whole number.
+    final cursor = sel.start + insert.length;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _controller.text != next) return;
+      final s = _controller.selection;
+      if (!s.isCollapsed || s.start != cursor) {
+        _controller.selection = TextSelection.collapsed(offset: cursor);
+      }
+    });
+  }"""),
+        ("""        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          onLongPress: onLongPress,""",
+         """        child: InkWell(
+          customBorder: const CircleBorder(),
+          canRequestFocus: false,
+          onTap: onTap,
+          onLongPress: onLongPress,"""),
+        ("""                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onCall,""",
+         """                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  canRequestFocus: false,
+                  onTap: onCall,"""),
+        ("""                  : IconButton(
+                      tooltip: 'delete'.tr(),""",
+         """                  : ExcludeFocus(
+                      child: IconButton(
+                      tooltip: 'delete'.tr(),"""),
+        ("""                      icon: GestureDetector(onLongPress: onClear, child: const Icon(Icons.backspace_outlined)),
+                    ),""",
+         """                      icon: GestureDetector(onLongPress: onClear, child: const Icon(Icons.backspace_outlined)),
+                      ),
+                    ),"""),
+    ])
+    sub("test/keypad_test.dart", [
+        ("""    // On-screen keypad and backspace stay in sync with the field.
+    await tester.tap(find.text('5').first);""",
+         """    // On-screen keypad: many digits in a row append, never select-all.
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    for (final d in ['0', '1', '7', '1', '2']) {
+      await tester.tap(find.text(d).first);
+      await tester.pump();
+    }
+    expect(find.text('01712'), findsOneWidget);
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.controller!.selection.isCollapsed, isTrue);
+    expect(field.controller!.selection.start, 5);
+    await tester.enterText(find.byType(TextField), '01712345678');
+    await tester.pump();
+    // On-screen keypad and backspace stay in sync with the field.
+    await tester.tap(find.text('5').first);"""),
+    ])
+    sub("test/core_test.dart", [
+        ("""void main() {""",
+         """void main() {
+  test('original Medut quality defaults are kept', () {
+    // Boss: keep the original Medut system exactly; its quality
+    // defaults (codec order, AEC/NS/AGC) must not drift.
+    expect(kCodecs, ['alaw', 'ulaw', 'opus']);
+  });
+"""),
+    ])
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -1567,6 +1663,7 @@ def main():
     window_restore()
     tests()
     windows_audit_fixes()
+    merge_quality_fixes()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:

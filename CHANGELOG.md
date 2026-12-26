@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- Merged calls now truly bridge audio on Windows: each remote party
+  hears the local microphone plus the other party (mix-minus in the
+  Medut SDK, inactive outside a merge; original single-call audio and
+  codec defaults unchanged). Merge resume no longer times out waiting
+  for a state event that never comes.
+- On-screen keypad no longer selects the whole number: typing many
+  digits in a row appends them instead of replacing the previous one.
 - Windows bug audit fixes: SIP-address dashes no longer vanish while
   typing, long pastes truncate instead of being rejected, rapid
   Enter/call taps cannot dial twice, the dialpad no longer steals

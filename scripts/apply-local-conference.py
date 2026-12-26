@@ -7,10 +7,12 @@ SDK = ROOT / "sdk" / "Medut-SDK"
 APP = ROOT / "upstream" / "medut-softphone"
 
 
-def replace_once(path: Path, old: str, new: str, label: str) -> None:
+def replace_once(path: Path, old: str, new: str, label: str, marker: str = "") -> None:
     current = path.read_text(encoding="utf-8")
-    if new in current and old not in current:
+    if marker and marker in current:
         return
+    if new in current:
+        return  # already applied (old may be a substring of new)
     found = current.count(old)
     if found != 1:
         raise SystemExit(f"{label}: expected one patch anchor, found {found}: {path}")
@@ -968,7 +970,7 @@ def patch_desktop_app() -> None:
       localConference = false;
       _conferencePending = false;
     }
-    ac.autoAnswer?.cancel();""", "Desktop call finish")
+    ac.autoAnswer?.cancel();""", "Desktop call finish", marker="setConference(false)")
 
     replace_once(engine,
 """      case 'swap':
@@ -992,7 +994,7 @@ def patch_desktop_app() -> None:
       localConference = false;
       _conferencePending = false;
     }
-    ac.endedLocally = true;""", "Desktop local hangup")
+    ac.endedLocally = true;""", "Desktop local hangup", marker="setConference(false)")
 
     replace_once(engine,
 """  Future<void> _setMute(ActiveCall ac, bool on) async {
@@ -1088,7 +1090,7 @@ def patch_desktop_app() -> None:
     pushState();
   }
 
-  Future<void> _toggleRecord(ActiveCall ac) async {""", "Desktop local merge methods")
+  Future<void> _toggleRecord(ActiveCall ac) async {""", "Desktop local merge methods", marker="setConference(true)")
 
     replace_once(engine,
 """            : f.transferOf == other
@@ -1149,6 +1151,426 @@ def patch_desktop_app() -> None:
     'callDetails', 'audioOutput', 'cancel', 'complete',""", "merge labels")
 
 
+def patch_desktop_mixer() -> None:
+    """Real cross-audio bridging for desktop merge.
+
+    The original Medut single-call audio/codec path is untouched: the
+    mixer below is additive and completely inactive until
+    medut_audio_set_conference(true). While active, each leg's decoded
+    RX is copied to a ring and mixed (mix-minus, resampled, saturating)
+    into the other leg's TX just before encode, so the two remote
+    parties hear each other and the local mic; neither hears themselves.
+    """
+    header = SDK / "include/medut.h"
+    replace_once(header,
+"""MEDUT_EXPORT int medut_audio_external_push(const int16_t *pcm, size_t nsamp);""",
+"""MEDUT_EXPORT int medut_audio_external_push(const int16_t *pcm, size_t nsamp);
+
+/**
+ * Enable a device-local two-call conference on the platform audio
+ * device (desktop WASAPI/CoreAudio/ALSA): each remote party hears the
+ * local microphone plus the other remote party (mix-minus), and the
+ * local user hears both. Inactive by default; single-call audio and
+ * codec behaviour are unchanged while disabled. Passing false
+ * disables it. Returns 0.
+ */
+MEDUT_EXPORT int medut_audio_set_conference(bool enable);""",
+        "desktop conference public API")
+
+    media_header = SDK / "src/media/mdt_media.h"
+    replace_once(media_header,
+"""void *mdt_aurecv_owner(const struct mdt_audio_recv *ar);
+void mdt_aurecv_flush(struct mdt_audio_recv *ar);""",
+"""void *mdt_aurecv_owner(const struct mdt_audio_recv *ar);
+void mdt_conf_rx(void *owner, const struct auframe *af);
+void mdt_aurecv_flush(struct mdt_audio_recv *ar);""",
+        "conference RX tap declaration")
+
+    aurecv = SDK / "src/media/aureceiver.c"
+    replace_once(aurecv,
+"""\terr = aubuf_write_auframe(ar->aubuf, af);
+\tif (err)
+\t\treturn err;""",
+"""\terr = aubuf_write_auframe(ar->aubuf, af);
+\tif (err)
+\t\treturn err;
+
+\t/* Local-conference tap: copy decoded RX for the other leg's TX.
+\t * No-op while conference mixing is disabled. */
+\tif (ar->owner)
+\t\tmdt_conf_rx(ar->owner, af);""",
+        "conference RX tap")
+
+    audio = SDK / "src/media/audio.c"
+    replace_once(audio,
+"""/* RFC 6464 */
+static const char *uri_aulevel = "urn:ietf:params:rtp-hdrext:ssrc-audio-level";""",
+"""/* RFC 6464 */
+static const char *uri_aulevel = "urn:ietf:params:rtp-hdrext:ssrc-audio-level";
+
+/* ── Local two-call conference mixer (additive; off by default) ──────
+ * While enabled, each leg's decoded RX is ring-buffered (mono S16)
+ * and mixed into the other leg's TX frame just before encode:
+ * mix-minus, so no party hears their own voice back. The local
+ * microphone reaches both legs through the normal TX path (mute
+ * still silences only the mic, the parties keep hearing each other).
+ * While disabled every entry point below is a no-op and the original
+ * Medut audio/codec path runs exactly as before. */
+#define CONF_MAX_LEGS 4
+#define CONF_RING_CAP 48000 /* mono samples: 1 s at 48 kHz */
+
+struct conf_leg {
+\tvoid *owner;
+\tint16_t *ring;
+\tsize_t head;  /* read index */
+\tsize_t count; /* samples buffered */
+\tuint32_t rate;
+};
+
+static struct conf_leg conf_legs[CONF_MAX_LEGS];
+static mtx_t conf_lock;
+static once_flag conf_lock_once = ONCE_FLAG_INIT;
+static bool conf_enabled;
+
+static void conf_lock_init(void)
+{
+\tmtx_init(&conf_lock, mtx_plain);
+}
+
+static struct conf_leg *conf_leg_for(void *owner, bool create)
+{
+\tstruct conf_leg *free_leg = NULL;
+\tfor (int i = 0; i < CONF_MAX_LEGS; i++) {
+\t\tif (conf_legs[i].owner == owner)
+\t\t\treturn &conf_legs[i];
+\t\tif (!conf_legs[i].owner && !free_leg)
+\t\t\tfree_leg = &conf_legs[i];
+\t}
+\tif (!create || !free_leg)
+\t\treturn NULL;
+\tfree_leg->ring = mem_zalloc(CONF_RING_CAP * sizeof(int16_t), NULL);
+\tif (!free_leg->ring)
+\t\treturn NULL;
+\tfree_leg->owner = owner;
+\tfree_leg->head = free_leg->count = 0;
+\tfree_leg->rate = 0;
+\treturn free_leg;
+}
+
+static void conf_register(void *owner)
+{
+\tcall_once(&conf_lock_once, conf_lock_init);
+\tmtx_lock(&conf_lock);
+\t(void)conf_leg_for(owner, true);
+\tmtx_unlock(&conf_lock);
+}
+
+static void conf_unregister(void *owner)
+{
+\tcall_once(&conf_lock_once, conf_lock_init);
+\tmtx_lock(&conf_lock);
+\tstruct conf_leg *leg = conf_leg_for(owner, false);
+\tif (leg) {
+\t\tleg->ring = mem_deref(leg->ring);
+\t\tleg->owner = NULL;
+\t\tleg->head = leg->count = 0;
+\t\tleg->rate = 0;
+\t}
+\tmtx_unlock(&conf_lock);
+}
+
+int medut_audio_set_conference(bool enable)
+{
+\tcall_once(&conf_lock_once, conf_lock_init);
+\tmtx_lock(&conf_lock);
+\tconf_enabled = enable;
+\tfor (int i = 0; i < CONF_MAX_LEGS; i++) {
+\t\tconf_legs[i].head = conf_legs[i].count = 0;
+\t}
+\tmtx_unlock(&conf_lock);
+\treturn 0;
+}
+
+/* Decoded RX of one leg, copied for the other leg's TX. */
+void mdt_conf_rx(void *owner, const struct auframe *af)
+{
+\tif (!owner || !af || af->fmt != AUFMT_S16LE || !af->ch ||
+\t    !af->srate || !af->sampc)
+\t\treturn;
+\tcall_once(&conf_lock_once, conf_lock_init);
+\tmtx_lock(&conf_lock);
+\tif (!conf_enabled) {
+\t\tmtx_unlock(&conf_lock);
+\t\treturn;
+\t}
+\tstruct conf_leg *leg = conf_leg_for(owner, true);
+\tif (!leg) {
+\t\tmtx_unlock(&conf_lock);
+\t\treturn;
+\t}
+\tif (leg->rate != af->srate) {
+\t\tleg->rate = af->srate;
+\t\tleg->head = leg->count = 0;
+\t}
+\tconst int16_t *pcm = af->sampv;
+\tsize_t frames = af->sampc / af->ch;
+\tfor (size_t i = 0; i < frames; i++) {
+\t\tint32_t mono = 0;
+\t\tfor (uint8_t c = 0; c < af->ch; c++)
+\t\t\tmono += pcm[i * af->ch + c];
+\t\tmono /= af->ch;
+\t\tif (leg->count >= CONF_RING_CAP) {
+\t\t\tleg->head = (leg->head + 1) % CONF_RING_CAP;
+\t\t\tleg->count--;
+\t\t}
+\t\tleg->ring[(leg->head + leg->count) % CONF_RING_CAP] =
+\t\t\t(int16_t)mono;
+\t\tleg->count++;
+\t}
+\t/* Bound cross-leg delay: past 200 ms buffered, drop to 100 ms. */
+\tsize_t max_keep = leg->rate / 5;
+\tsize_t keep = leg->rate / 10;
+\tif (leg->count > max_keep && leg->count > keep) {
+\t\tsize_t drop = leg->count - keep;
+\t\tleg->head = (leg->head + drop) % CONF_RING_CAP;
+\t\tleg->count -= drop;
+\t}
+\tmtx_unlock(&conf_lock);
+}
+
+static int16_t conf_sat(int32_t v)
+{
+\tif (v > 32767) return 32767;
+\tif (v < -32768) return -32768;
+\treturn (int16_t)v;
+}
+
+/* Mix the peer leg's decoded audio into this leg's TX frame. */
+static void conf_tx_mix(struct mdt_audio *a, struct auframe *af)
+{
+\tif (!af || af->fmt != AUFMT_S16LE || !af->ch || !af->srate ||
+\t    !af->sampc)
+\t\treturn;
+\tcall_once(&conf_lock_once, conf_lock_init);
+\tmtx_lock(&conf_lock);
+\tif (!conf_enabled) {
+\t\tmtx_unlock(&conf_lock);
+\t\treturn;
+\t}
+\tstruct conf_leg *peer = NULL;
+\tfor (int i = 0; i < CONF_MAX_LEGS; i++) {
+\t\tif (conf_legs[i].owner && conf_legs[i].owner != a &&
+\t\t    conf_legs[i].rate) {
+\t\t\tpeer = &conf_legs[i];
+\t\t\tbreak;
+\t\t}
+\t}
+\tif (!peer) {
+\t\tmtx_unlock(&conf_lock);
+\t\treturn;
+\t}
+\tsize_t frames = af->sampc / af->ch;
+\tint16_t *mic = af->sampv;
+\t/* Peer samples consumed for this TX frame at the peer's rate. */
+\tsize_t need = (size_t)((uint64_t)frames * peer->rate / af->srate);
+\tif (!need)
+\t\tneed = 1;
+\tfor (size_t i = 0; i < frames; i++) {
+\t\tsize_t pos = (size_t)((uint64_t)i * peer->rate / af->srate);
+\t\tint32_t p = 0;
+\t\tif (pos < peer->count) {
+\t\t\tint32_t s0 = peer->ring[(peer->head + pos) %
+\t\t\t\t\t\tCONF_RING_CAP];
+\t\t\tint32_t s1 = (pos + 1 < peer->count)
+\t\t\t\t? peer->ring[(peer->head + pos + 1) %
+\t\t\t\t\t\tCONF_RING_CAP]
+\t\t\t\t: s0;
+\t\t\tuint32_t frac = (uint32_t)(((uint64_t)i *
+\t\t\t\tpeer->rate) % af->srate);
+\t\t\tp = s0 + (int32_t)((int64_t)(s1 - s0) *
+\t\t\t\t(int64_t)frac / (int64_t)af->srate);
+\t\t}
+\t\tp = (p * 85) / 100; /* peer slightly under local mic */
+\t\tfor (uint8_t c = 0; c < af->ch; c++)
+\t\t\tmic[i * af->ch + c] =
+\t\t\t\tconf_sat((int32_t)mic[i * af->ch + c] + p);
+\t}
+\tsize_t adv = need < peer->count ? need : peer->count;
+\tpeer->head = (peer->head + adv) % CONF_RING_CAP;
+\tpeer->count -= adv;
+\tmtx_unlock(&conf_lock);
+}""",
+        "desktop conference mixer")
+
+    replace_once(audio,
+"""\tMDT_DBG("audio: destroyed (started=%d)\\n", a->started);""",
+"""\tconf_unregister(a);
+\tMDT_DBG("audio: destroyed (started=%d)\\n", a->started);""",
+        "conference unregister")
+
+    replace_once(audio,
+"""\terr = mdt_aurecv_alloc(&a->aur, &a->cfg, AUDIO_SAMPSZ, ptime);
+\tif (err)
+\t\tgoto out;
+\tmdt_aurecv_set_owner(a->aur, a);""",
+"""\terr = mdt_aurecv_alloc(&a->aur, &a->cfg, AUDIO_SAMPSZ, ptime);
+\tif (err)
+\t\tgoto out;
+\tmdt_aurecv_set_owner(a->aur, a);
+\tconf_register(a);""",
+        "conference register")
+
+    replace_once(audio,
+"""\t/* Encode and send */
+\tencode_rtp_send(a, tx, &af);""",
+"""\t/* Local conference: add the other party before encode. */
+\tconf_tx_mix(a, &af);
+
+\t/* Encode and send */
+\tencode_rtp_send(a, tx, &af);""",
+        "conference TX mix")
+
+    bindings = SDK / "bindings/flutter/lib/src/ffi_bindings.dart"
+    replace_once(bindings,
+"""  late final _medut_audio_use_external = _medut_audio_use_externalPtr
+      .asFunction<int Function(bool)>();""",
+"""  late final _medut_audio_use_external = _medut_audio_use_externalPtr
+      .asFunction<int Function(bool)>();
+
+  /// Device-local two-call conference on the platform audio device.
+  int medut_audio_set_conference(bool enable) {
+    return _medut_audio_set_conference(enable);
+  }
+
+  late final _medut_audio_set_conferencePtr =
+      _lookup<ffi.NativeFunction<ffi.Int Function(ffi.Bool)>>(
+        'medut_audio_set_conference',
+      );
+  late final _medut_audio_set_conference = _medut_audio_set_conferencePtr
+      .asFunction<int Function(bool)>();""",
+        "FFI conference binding")
+
+    messages = SDK / "bindings/flutter/lib/src/messages.g.dart"
+    replace_once(messages,
+"""  Future<Map<String, Object?>> appOwnedAudioStatus() async {""",
+"""  Future<void> setConference(bool enable) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.medut.MedutHostApi.setConference$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[enable]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
+  Future<Map<String, Object?>> appOwnedAudioStatus() async {""",
+        "host API conference method")
+
+    backend = SDK / "bindings/flutter/lib/src/ffi_backend.dart"
+    replace_once(backend,
+"""  @override
+  Future<Map<String, Object?>> appOwnedAudioStatus() async => const {};""",
+"""  @override
+  Future<void> setConference(bool enable) async {
+    _requireRunning('medut_audio_set_conference');
+    _check(_b.medut_audio_set_conference(enable),
+        'medut_audio_set_conference');
+  }
+
+  @override
+  Future<Map<String, Object?>> appOwnedAudioStatus() async => const {};""",
+        "FFI backend conference")
+
+    medut_dart = SDK / "bindings/flutter/lib/medut.dart"
+    replace_once(medut_dart,
+"""  /// Diagnostics for the app-owned engine: armed, running, format, frame""",
+"""  /// Device-local two-call conference on the platform audio device:
+  /// each remote party hears the local mic plus the other party.
+  /// Desktop only; mobile uses the app-owned conference instead.
+  Future<void> setConference(bool enable) =>
+      _run('setConference', (a) => a.setConference(enable));
+
+  /// Diagnostics for the app-owned engine: armed, running, format, frame""",
+        "Dart conference API")
+
+    engine = APP / "lib/desktop/engine.dart"
+    replace_once(engine,
+"""    _conferencePending = true;
+    final heldBefore = pair.where((c) => c.phase == Phase.held).toList();
+    try {
+      for (final c in heldBefore) {
+        await _quiet(() => c.call.resume());
+      }""",
+"""    _conferencePending = true;
+    final heldBefore = pair.where((c) => c.phase == Phase.held).toList();
+    try {
+      for (final c in heldBefore) {
+        await _quiet(() => c.call.resume());
+        // Resume has no distinct SDK state event; the leg is active
+        // once resume() is accepted (same as _resume does).
+        c.phase = Phase.active;
+      }""",
+        "merge resume phase")
+
+    replace_once(engine,
+"""      // Windows WASAPI uses shared-mode capture/render clients: each SIP leg
+      // receives the same local microphone and Windows mixes both playbacks.
+      localConference = true;""",
+"""      // Real cross-audio bridging in the SDK mixer: each remote party
+      // hears the local mic plus the other party (mix-minus). Shared
+      // WASAPI alone only let the local user hear both.
+      await _sdk?.setConference(true);
+      localConference = true;""",
+        "merge enables SDK mixer")
+
+    replace_once(engine,
+"""  Future<void> _unmergeCalls() async {
+    if (!localConference && !_conferencePending) return;
+    localConference = false;
+    _conferencePending = false;""",
+"""  Future<void> _unmergeCalls() async {
+    if (!localConference && !_conferencePending) return;
+    localConference = false;
+    _conferencePending = false;
+    await _quiet(() async => _sdk?.setConference(false));""",
+        "unmerge disables SDK mixer")
+
+    # Any path that clears conference state must also stop the mixer.
+    for old, new, label in (
+        ("""    if (localConference || _conferencePending) {
+      localConference = false;
+      _conferencePending = false;
+    }
+    ac.autoAnswer?.cancel();""",
+         """    if (localConference || _conferencePending) {
+      localConference = false;
+      _conferencePending = false;
+      unawaited(_quiet(() async => _sdk?.setConference(false)));
+    }
+    ac.autoAnswer?.cancel();""", "finish stops mixer"),
+        ("""    if (localConference || _conferencePending) {
+      localConference = false;
+      _conferencePending = false;
+    }
+    ac.endedLocally = true;""",
+         """    if (localConference || _conferencePending) {
+      localConference = false;
+      _conferencePending = false;
+      unawaited(_quiet(() async => _sdk?.setConference(false)));
+    }
+    ac.endedLocally = true;""", "hangup stops mixer"),
+    ):
+        replace_once(engine, old, new, label)
+
+
 def patch_pubspec() -> None:
     replace_once(APP / "pubspec.yaml",
 """  medut:
@@ -1172,6 +1594,7 @@ def main() -> None:
     patch_sdk()
     patch_android_app()
     patch_desktop_app()
+    patch_desktop_mixer()
     patch_pubspec()
     print("Shadow-SIP local 3-way conference patch applied.")
 
