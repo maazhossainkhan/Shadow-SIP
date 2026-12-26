@@ -1056,6 +1056,220 @@ class _AccountPill extends StatelessWidget {"""),
     ])
 
 
+def window_restore():
+    """After an incoming call the app could stay invisible: the ringing
+    card saved the bounds of a minimised window (Windows reports the
+    off-screen (-32000, -32000)) and restored them afterwards, so tray and
+    taskbar clicks brought up an off-screen or pop-up-sized window.
+    Only on-screen bounds are saved/restored now, showWindow() repairs
+    unusable bounds (centred, normal size) and is serialised with the
+    ringing card, and a taskbar restore repairs bounds too."""
+    write("lib/desktop/window_bounds.dart", '''import 'dart:ui';
+
+/// Pure window-geometry checks for the desktop shell, kept separate so
+/// they can be unit-tested without a real window.
+class WindowBounds {
+  WindowBounds._();
+
+  /// Whether [bounds] is a normal app window the user can actually see:
+  /// at least [minSize], and overlapping some display's visible area
+  /// enough to grab. A minimised Windows window reports the off-screen
+  /// (-32000, -32000) position, and the ringing card is smaller than
+  /// [minSize]; neither is usable as the app window.
+  static bool isUsable(Rect bounds, List<Rect> screens,
+      {required Size minSize}) {
+    if (bounds.width < minSize.width || bounds.height < minSize.height) {
+      return false;
+    }
+    if (screens.isEmpty) {
+      // Displays could not be listed: only reject the extreme
+      // off-screen minimised position.
+      return bounds.left > -10000 && bounds.top > -10000;
+    }
+    return screens.any((screen) {
+      final overlap = bounds.intersect(screen);
+      return overlap.width >= 120 && overlap.height >= 80;
+    });
+  }
+
+  /// [size] centred in [screen], clamped to fit.
+  static Rect centered(Rect screen, Size size) {
+    final width = size.width > screen.width ? screen.width : size.width;
+    final height = size.height > screen.height ? screen.height : size.height;
+    return Rect.fromLTWH(
+      screen.left + (screen.width - width) / 2,
+      screen.top + (screen.height - height) / 2,
+      width,
+      height,
+    );
+  }
+}
+''')
+    write("test/window_bounds_test.dart", '''import 'dart:ui';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shadow_sip/desktop/window_bounds.dart';
+
+void main() {
+  const minSize = Size(360, 560);
+  const screen = Rect.fromLTWH(0, 0, 1920, 1040);
+  const second = Rect.fromLTWH(1920, 0, 1920, 1040);
+
+  test('a normal on-screen window is usable', () {
+    expect(
+        WindowBounds.isUsable(const Rect.fromLTWH(200, 100, 1040, 720),
+            const [screen],
+            minSize: minSize),
+        isTrue);
+    // On a second display, and partly off the edge but grabbable.
+    expect(
+        WindowBounds.isUsable(const Rect.fromLTWH(2200, 100, 1040, 720),
+            const [screen, second],
+            minSize: minSize),
+        isTrue);
+    expect(
+        WindowBounds.isUsable(const Rect.fromLTWH(-700, 100, 1040, 720),
+            const [screen],
+            minSize: minSize),
+        isTrue);
+  });
+
+  test('minimised off-screen and ringing pop-up bounds are not usable', () {
+    // Windows reports a minimised window at (-32000, -32000).
+    expect(
+        WindowBounds.isUsable(const Rect.fromLTWH(-32000, -32000, 1040, 720),
+            const [screen],
+            minSize: minSize),
+        isFalse);
+    // The ringing card is smaller than the app window minimum.
+    expect(
+        WindowBounds.isUsable(const Rect.fromLTWH(1524, 808, 380, 216),
+            const [screen],
+            minSize: minSize),
+        isFalse);
+    // Fully off every display.
+    expect(
+        WindowBounds.isUsable(const Rect.fromLTWH(5000, 100, 1040, 720),
+            const [screen, second],
+            minSize: minSize),
+        isFalse);
+  });
+
+  test('centered clamps to the display', () {
+    expect(WindowBounds.centered(screen, const Size(1040, 720)),
+        const Rect.fromLTWH(440, 160, 1040, 720));
+    expect(
+        WindowBounds.centered(
+            const Rect.fromLTWH(0, 0, 800, 600), const Size(1040, 720)),
+        const Rect.fromLTWH(0, 0, 800, 600));
+  });
+}
+''')
+    sub("lib/desktop/desktop_shell.dart", [
+        ("import 'engine.dart';",
+         "import 'engine.dart';\nimport 'window_bounds.dart';"),
+        ("""  @override
+  void onWindowBlur() => _focused = false;""",
+         """  @override
+  void onWindowBlur() => _focused = false;
+
+  /// A taskbar click restored the window: if its bounds are the off-screen
+  /// minimised position, bring it back into view.
+  @override
+  void onWindowRestore() {
+    if (mode.value == WindowMode.normal) unawaited(_ensureUsableBounds());
+  }"""),
+        ("""  Future<void> showWindow() async {
+    if (await windowManager.isMinimized()) await windowManager.restore();
+    await windowManager.show();
+    await windowManager.focus();
+  }""",
+         """  /// Bring the app window back: tray click, taskbar, a second launch, or
+  /// an answered call. Serialised with the ringing card so the two never
+  /// fight over the window, and the bounds are repaired first — after a
+  /// ringing card the window could be left at Windows' off-screen
+  /// minimised position or at the small pop-up size, so tray/taskbar
+  /// clicks appeared to do nothing.
+  Future<void> showWindow() {
+    _wantRing = false; // the user asked for the app, not the card
+    return _ringStep = _ringStep.then((_) => _showWindowNow()).catchError((Object e) {
+      debugPrint('show window: $e');
+    });
+  }
+
+  Future<void> _showWindowNow() async {
+    if (mode.value == WindowMode.ringing) {
+      mode.value = WindowMode.normal;
+      await windowManager.setAlwaysOnTop(false);
+      await windowManager.setMinimumSize(minSize);
+    }
+    if (await windowManager.isMinimized()) await windowManager.restore();
+    await _ensureUsableBounds();
+    await windowManager.show();
+    await windowManager.focus();
+  }
+
+  Future<List<Rect>> _screens() async {
+    try {
+      final displays = await screenRetriever.getAllDisplays();
+      return [
+        for (final d in displays)
+          Rect.fromLTWH(
+            (d.visiblePosition ?? Offset.zero).dx,
+            (d.visiblePosition ?? Offset.zero).dy,
+            (d.visibleSize ?? d.size).width,
+            (d.visibleSize ?? d.size).height,
+          ),
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Normal-size bounds centred on the primary display.
+  Future<Rect> _centeredBounds() async {
+    final screens = await _screens();
+    if (screens.isEmpty) {
+      return Rect.fromLTWH(80, 80, normalSize.width, normalSize.height);
+    }
+    return WindowBounds.centered(screens.first, normalSize);
+  }
+
+  /// If the window is off-screen or stuck at the ringing pop-up size, put
+  /// it back at normal size in the middle of the primary display.
+  Future<void> _ensureUsableBounds() async {
+    final bounds = await windowManager.getBounds();
+    if (WindowBounds.isUsable(bounds, await _screens(), minSize: minSize)) return;
+    await windowManager.setBounds(await _centeredBounds());
+  }"""),
+        ("      _savedBounds = await windowManager.getBounds();",
+         """      // Only a window actually on screen has bounds worth returning to:
+      // a minimised window reports Windows' off-screen (-32000, -32000),
+      // and restoring that later left the app invisible in the taskbar.
+      final bounds = (visible && !minimized) ? await windowManager.getBounds() : null;
+      _savedBounds =
+          (bounds != null && WindowBounds.isUsable(bounds, await _screens(), minSize: minSize)) ? bounds : null;"""),
+        ("""    final b = _savedBounds;
+    if (b != null) await windowManager.setBounds(b);
+    if (_engine.calls.isNotEmpty) {
+      await showWindow(); // answered: the call screen, full size
+    } else if (!_wasVisible) {""",
+         """    // Back to normal size/place before hiding or minimising again, so
+    // the next tray/taskbar restore shows the app, not the small card
+    // or an off-screen window.
+    await windowManager.setBounds(_savedBounds ?? await _centeredBounds());
+    _savedBounds = null;
+    if (_engine.calls.isNotEmpty) {
+      await _showWindowNow(); // answered: the call screen, full size
+    } else if (!_wasVisible) {"""),
+        ("  void onTrayIconMouseDown() => unawaited(showWindow());",
+         """  void onTrayIconMouseDown() => unawaited(showWindow());
+
+  @override
+  void onTrayIconMouseUp() => unawaited(showWindow());"""),
+    ])
+
+
 def tests():
     sub("test/sign_in_test.dart", [
         ("""    await fill(tester, 'sip:201@pbx.example.com:5080', 'secret');
@@ -1249,6 +1463,7 @@ def main():
     db_permissions()
     localization()
     dialpad_editing()
+    window_restore()
     tests()
     if missing:
         print("WARNING, anchors not applied:")

@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Fixed the app staying invisible after an incoming call: the ringing
+  card could save a minimised window's off-screen bounds and restore
+  them afterwards, so tray/taskbar clicks appeared to do nothing. Tray
+  click, taskbar restore and relaunch now reliably bring the window
+  back on screen at normal size, including during/after a call.
 - Dialpad destination is now an editable field: type with a computer
   keyboard, paste (Ctrl+V or the paste button), copy (Ctrl+C or the copy
   button), select all, edit at the cursor and press Enter to call. Pasted
