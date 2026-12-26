@@ -83,6 +83,18 @@ jobs:
         run: python ./scripts/apply-local-conference.py
       - name: Apply branding, logo and privacy fixes
         run: python .\scripts\apply-shadow-fixes.py
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: windows-vcpkg-x64-windows-static-md-openssl-zlib
+          restore-keys: |
+            windows-vcpkg-x64-windows-static-md-
+      - name: Install vcpkg dependencies
+        run: vcpkg install openssl:x64-windows-static-md zlib:x64-windows-static-md
+      - name: Build Medut SDK for Windows
+        shell: pwsh
+        run: .\sdk\Medut-SDK\scripts\build-windows.ps1 -Arch x64
       - name: Dependencies, analysis and tests
         working-directory: upstream/medut-softphone
         run: |
