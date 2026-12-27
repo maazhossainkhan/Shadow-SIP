@@ -2019,6 +2019,22 @@ Future<void> placeSimCall(String number) async {
          """                  child: SizedBox.square(dimension: size * 1.04, child: Icon(Icons.call, size: size * 0.4, color: Colors.white)),"""),
     ])
 
+    sub("lib/features/dialer.dart", [
+        ("""                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focus,
+                    autofocus: _autoFocus,""",
+         """                  child: TextField(
+                    controller: _controller,
+                    focusNode: _focus,
+                    autofocus: _autoFocus,
+                    // Phone: the custom keypad only — tapping the number
+                    // must not raise the system keyboard. Desktop keeps
+                    // physical-keyboard editing.
+                    readOnly: widget.compact,
+                    showCursor: true,"""),
+    ])
+
     # ── Native SIM call (ACTION_CALL / ACTION_DIAL) ───────────────────────
     sub("lib/sip/native_bridge.dart", [
         ("""  Future<void> openCallScreen() => _invoke('openCallScreen');""",
