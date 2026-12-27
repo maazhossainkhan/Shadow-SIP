@@ -4221,6 +4221,140 @@ def dialer_small_number_top_fix():
     # version before this script runs): 0.2.1+8.
 
 
+def incoming_sip_fix2():
+    """Boss retest 2026-12-27 night: v0.2.1 incoming SIP still not
+    arriving. Root causes in the v0.2.1 fix itself:
+    1. It only changed the DEFAULTS (regExpires 120 / keepalive 15).
+       An existing install already has 300/30 stored in prefs, so the
+       new values never took effect on Boss's phone. Clamp the getters
+       so stored values cannot exceed the safe limits.
+    2. The minute tick called account.register() even when registered.
+       In the SDK that is a brand-new client REGISTER every minute
+       (binding churn; INVITEs can miss during re-registration and
+       providers throttle it). The SDK has refreshRegistration() for
+       exactly this (refresh the existing binding, fall back to a full
+       REGISTER only when there is no binding) plus keepaliveNow() to
+       probe/repair a dead NAT path. Use those; full register() only
+       when not registered.
+    3. On Android 14+ the keep-alive FGS tried ONLY specialUse; if the
+       OEM/Android refused that type, start() failed, the service
+       stopped itself and the process became killable. Fall back
+       through dataSync and phoneCall types (all declared).
+    4. No wake lock: with the screen off the CPU sleeps between the
+       15 s keepalive timers, so probes/refreshes slip and the NAT
+       binding dies. Hold a partial wake lock while the keep-alive
+       service runs (WAKE_LOCK already declared; released on destroy).
+    Medut core/SDK untouched: app-layer script patches only."""
+    # 1. Clamp stored prefs, not just defaults.
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/EngineConfig.kt", [
+        ('val regExpires get() = i("regExpires", 120)',
+         'val regExpires get() = i("regExpires", 120).coerceIn(60, 120)'),
+        ('val keepaliveSec get() = i("keepaliveSec", 15)',
+         'val keepaliveSec get() = i("keepaliveSec", 15).coerceIn(10, 15)'),
+    ])
+    sub("lib/core/settings.dart", [
+        ("int get regExpires => _prefs.getInt('regExpires') ?? 120;",
+         "int get regExpires => (_prefs.getInt('regExpires') ?? 120).clamp(60, 120);"),
+        ("int get keepaliveSec => _prefs.getInt('keepaliveSec') ?? 15;",
+         "int get keepaliveSec => (_prefs.getInt('keepaliveSec') ?? 15).clamp(10, 15);"),
+    ])
+    # 2. Refresh the binding instead of a fresh REGISTER every minute,
+    #    and probe the NAT path with keepaliveNow().
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/PhoneEngine.kt", [
+        ("""            syncKeepAlive()
+            for (rt in runtimes.values) {
+                // Refresh even when registered: on mobile NAT the UDP
+                // binding dies quietly and INVITEs stop arriving while
+                // the status still says registered. A REGISTER refresh
+                // every minute keeps the contact path alive.
+                if (!rt.probe && rt.cfg.enabled) {
+                    runCatching { rt.account?.register() }
+                }
+            }""",
+         """            syncKeepAlive()
+            for (rt in runtimes.values) {
+                if (rt.probe || !rt.cfg.enabled) continue
+                if (rt.status == "registered") {
+                    // Refresh the EXISTING binding (a fresh register()
+                    // every minute churns the contact and INVITEs can
+                    // miss mid-re-registration), and probe the NAT path
+                    // so a dead binding is repaired before a call comes.
+                    runCatching { rt.account?.refreshRegistration() }
+                    runCatching { rt.account?.keepaliveNow() }
+                } else {
+                    runCatching { rt.account?.register() }
+                }
+            }"""),
+        ("""        val r = Runnable {
+            for (rt in runtimes.values) {
+                if (!rt.probe && rt.cfg.enabled) runCatching { rt.account?.register() }
+            }
+            syncKeepAlive()
+        }""",
+         """        val r = Runnable {
+            for (rt in runtimes.values) {
+                if (rt.probe || !rt.cfg.enabled) continue
+                // refreshRegistration falls back to a full REGISTER when
+                // there is no live binding; keepaliveNow repairs NAT.
+                runCatching { rt.account?.refreshRegistration() }
+                runCatching { rt.account?.keepaliveNow() }
+            }
+            syncKeepAlive()
+        }"""),
+    ])
+    # 3 + 4. FGS type fallbacks and a partial wake lock.
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/service/MedutService.kt", [
+        ("""    private fun keepAliveTypes(): List<Int> = when {
+        Build.VERSION.SDK_INT >= 34 -> listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        Build.VERSION.SDK_INT >= 29 -> listOf(ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        else -> listOf(0)
+    }""",
+         """    private fun keepAliveTypes(): List<Int> = when {
+        // Never specialUse alone: if Android/OEM refuses it, the service
+        // used to stop itself and incoming calls died with the process.
+        Build.VERSION.SDK_INT >= 34 -> listOf(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
+        )
+        Build.VERSION.SDK_INT >= 29 -> listOf(
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_PHONE_CALL,
+        )
+        else -> listOf(0)
+    }"""),
+        ("""    override fun onDestroy() {
+        running = false
+        super.onDestroy()
+    }""",
+         """    private var wakeLock: android.os.PowerManager.WakeLock? = null
+
+    /** Screen-off CPU sleep makes the 15 s SIP keepalive slip until the
+     *  NAT binding is dead. Hold a partial wake lock while we run. */
+    private fun holdWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        runCatching {
+            val pm = getSystemService(android.os.PowerManager::class.java)
+            wakeLock = pm.newWakeLock(
+                android.os.PowerManager.PARTIAL_WAKE_LOCK, "shadow-sip:keepalive",
+            ).apply { setReferenceCounted(false); acquire() }
+        }
+    }
+
+    override fun onDestroy() {
+        running = false
+        runCatching { wakeLock?.release() }
+        wakeLock = null
+        super.onDestroy()
+    }"""),
+        ("""        return START_STICKY
+    }""",
+         """        holdWakeLock()
+        return START_STICKY
+    }"""),
+    ])
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -4249,6 +4383,7 @@ def main():
     default_dialer()
     dialer_contacts_fix()
     dialer_small_number_top_fix()
+    incoming_sip_fix2()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
