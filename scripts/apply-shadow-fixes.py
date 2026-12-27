@@ -4412,12 +4412,16 @@ def dialer_sample_fix():
          "      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: ["),
         ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)",
          "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.068).clamp(44.0, 64.0)"),
+        ("""              SizedBox(
+                height: size * 0.17,""",
+         """              SizedBox(
+                height: size * 0.20,"""),
         ("            SizedBox(height: size * 0.17),",
          "            SizedBox(height: size * 0.10),"),
         ("              Text(digit, style: TextStyle(fontSize: size * 0.46, fontWeight: FontWeight.w400, height: 1)),",
          "              Text(digit, style: TextStyle(fontSize: size * 0.58, fontWeight: FontWeight.w400, height: 1)),"),
         ("                    style: TextStyle(fontSize: size * 0.14, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),",
-         "                    style: TextStyle(fontSize: size * 0.16, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),"),
+         "                    style: TextStyle(fontSize: size * 0.15, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),"),
     ])
     # Tests follow: clear-all instead of copy/paste buttons.
     sub("test/keypad_test.dart", [
