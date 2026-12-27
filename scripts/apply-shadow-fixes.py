@@ -1772,6 +1772,518 @@ String sipReasonLabel(int? code) => switch (code) {
   test('one row per person per day, however the number is written, messages included', () {"""),
     ])
 
+def phone_ui():
+    """Phone-style Android UI (Boss, 2026-12-27): Recents + search contacts,
+    floating bottom bar, dialpad as a bottom sheet with a green call button,
+    Google/device contacts by permission, and SIM calling next to SIP."""
+    import re
+
+    # ── Labels: Calls -> Recents, search hint -> Search contacts ──────────
+    sub("assets/translations/en.json", [
+        ('"tabCalls": "Calls"', '"tabCalls": "Recents"'),
+        ('"searchContacts": "Name or number"', '"searchContacts": "Search contacts"'),
+        ('"allowContactsSub": "Allow access to call and message the people already in your phone."',
+         '"allowContactsSub": "Allow access to call the people saved in your phone and Google account."'),
+    ])
+
+    # ── Contacts: match BD numbers (+8801… == 01…), dedupe, keep names ────
+    sub("lib/core/contacts.dart", [
+        ("""    // Compare on the last 9 digits so +20 100… and 0100… match.
+    return digits.length > 9 ? digits.substring(digits.length - 9) : digits;""",
+         """    // Compare on the last 10 digits so +880 17… and 017… match.
+    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;"""),
+        ("""      final list = await FlutterContacts.getContacts(withProperties: true);
+      _set(list
+          .where((c) => c.phones.isNotEmpty)
+          .map((c) => PhoneContact(c.displayName, c.phones.map((p) => p.number).toList())));""",
+         """      // The whole device address book: phone + Google account contacts
+      // synced to the phone all come through here once permitted.
+      final list = await FlutterContacts.getContacts(withProperties: true);
+      final seen = <String>{};
+      _set([
+        for (final c in list)
+          if (c.phones.isNotEmpty)
+            PhoneContact(
+              c.displayName.trim().isNotEmpty ? c.displayName.trim() : c.phones.first.number,
+              [
+                for (final p in c.phones)
+                  if (p.number.trim().isNotEmpty &&
+                      seen.add('${c.displayName.trim().toLowerCase()}|${normalize(p.number)}'))
+                    p.number.trim(),
+              ],
+            ),
+      ].where((c) => c.numbers.isNotEmpty));"""),
+    ])
+
+    # ── Shell: ask contacts permission, sheet dialpad, green button, pill bar
+    sub("lib/features/shell.dart", [
+        ("""    _subs.add(NativeBridge.instance.routes.listen(_openRoute));""",
+         """    _subs.add(NativeBridge.instance.routes.listen(_openRoute));
+    // Phone-style: ask for the address book (incl. Google contacts) up
+    // front on mobile so Recents and Contacts show names, not numbers.
+    if (!isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(contactsProvider).load(ask: true);
+      });
+    }"""),
+        ("""  /// The keypad, full screen over the tabs.
+  void _openKeypad() {
+    _addCallMode.value = false;
+    Navigator.of(context).push(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => KeypadPage(addCallMode: _addCallMode),
+    ));
+  }""",
+         """  /// The keypad as a bottom sheet over Recents/Contacts, like the
+  /// phone's own calling app.
+  void _openKeypad() {
+    _addCallMode.value = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => KeypadPage(addCallMode: _addCallMode, sheet: true),
+    );
+  }"""),
+        ("""              backgroundColor: t.accent,
+              foregroundColor: t.onAccent,""",
+         """              backgroundColor: const Color(0xFF22C55E),
+              foregroundColor: Colors.white,"""),
+        ("""    return Container(
+      color: t.nav,""",
+         """    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: t.border),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.18), blurRadius: 16, offset: const Offset(0, 4))],
+      ),"""),
+        ("""      (Icons.schedule, 'tabCalls'.tr()),""",
+         """      (Icons.call, 'tabCalls'.tr()),"""),
+    ])
+
+    # ── Dialer: sheet, compact, green call, SIM call ──────────────────────
+    sub("lib/features/dialer.dart", [
+        ("""import '../desktop/platform.dart';
+import '../sip/sip_service.dart';""",
+         """import '../desktop/platform.dart';
+import '../sip/native_bridge.dart';
+import '../sip/sip_service.dart';"""),
+        ("""Future<void> placeCall(BuildContext context, WidgetRef ref, String number, {String? accountId, String? name}) async {
+  if (number.trim().isEmpty) return;
+  if (!await ensureMic(context)) return;
+  ref.read(sipProvider).dial(number, accountId: accountId, name: name);
+}""",
+         """Future<void> placeCall(BuildContext context, WidgetRef ref, String number, {String? accountId, String? name}) async {
+  if (number.trim().isEmpty) return;
+  if (!await ensureMic(context)) return;
+  ref.read(sipProvider).dial(number, accountId: accountId, name: name);
+}
+
+/// Call through the phone's SIM instead of SIP. With the phone permission
+/// the call starts at once; without it the system dialer opens pre-filled.
+Future<void> placeSimCall(BuildContext context, String number) async {
+  if (number.trim().isEmpty || isDesktop) return;
+  final s = await Permission.phone.request();
+  await NativeBridge.instance.simCall(number.trim(), direct: s.isGranted);
+}"""),
+        ("""class KeypadPage extends StatelessWidget {
+  const KeypadPage({super.key, required this.addCallMode});
+  final ValueNotifier<bool> addCallMode;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: SafeArea(child: DialerScreen(addCallMode: addCallMode, onClose: () => Navigator.maybePop(context))),
+      );
+}""",
+         """class KeypadPage extends StatelessWidget {
+  const KeypadPage({super.key, required this.addCallMode, this.sheet = false});
+  final ValueNotifier<bool> addCallMode;
+
+  /// Bottom sheet over Recents (phone-style) instead of a full page.
+  final bool sheet;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!sheet) {
+      return Scaffold(
+        body: SafeArea(child: DialerScreen(addCallMode: addCallMode, onClose: () => Navigator.maybePop(context))),
+      );
+    }
+    final t = context.t;
+    return FractionallySizedBox(
+      heightFactor: 0.9,
+      child: Container(
+        decoration: BoxDecoration(
+          color: t.bg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Column(children: [
+            const SizedBox(height: 10),
+            Container(
+              width: 44,
+              height: 5,
+              decoration: BoxDecoration(color: t.border, borderRadius: BorderRadius.circular(3)),
+            ),
+            Expanded(
+              child: DialerScreen(
+                addCallMode: addCallMode,
+                compact: true,
+                onClose: () => Navigator.maybePop(context),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}"""),
+        ("""  const DialerScreen({super.key, required this.addCallMode, this.onClose});
+  final ValueNotifier<bool> addCallMode;""",
+         """  const DialerScreen({super.key, required this.addCallMode, this.onClose, this.compact = false});
+  final ValueNotifier<bool> addCallMode;
+
+  /// Sheet mode: just the number and keys, no account/status header.
+  final bool compact;"""),
+        ("""      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        child: Row(children: [
+          if (widget.onClose != null)""",
+         """      if (!widget.compact)
+        Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+        child: Row(children: [
+          if (widget.onClose != null)"""),
+        ("""      const Padding(padding: EdgeInsets.fromLTRB(16, 10, 16, 0), child: ReachabilityBanner()),""",
+         """      if (!widget.compact)
+        const Padding(padding: EdgeInsets.fromLTRB(16, 10, 16, 0), child: ReachabilityBanner()),"""),
+        ("""      _Keypad(
+        onKey: _press,
+        onCall: _call,""",
+         """      _Keypad(
+        onKey: _press,
+        onCall: _call,
+        onSimCall: _simCall,"""),
+        ("""  Future<void> _pickAccount(String? selectedId) async {""",
+         """  Future<void> _simCall() async {
+    if (_number.isEmpty) return;
+    await placeSimCall(context, _number);
+    if (mounted) widget.onClose?.call();
+  }
+
+  Future<void> _pickAccount(String? selectedId) async {"""),
+        ("""class _Keypad extends StatelessWidget {
+  const _Keypad({required this.onKey, required this.onCall, required this.onBackspace, required this.onClear});
+  final ValueChanged<String> onKey;
+  final VoidCallback onCall;""",
+         """class _Keypad extends StatelessWidget {
+  const _Keypad({required this.onKey, required this.onCall, required this.onSimCall, required this.onBackspace, required this.onClear});
+  final ValueChanged<String> onKey;
+  final VoidCallback onCall, onSimCall;"""),
+        ("""          row([
+            SizedBox(width: size),
+            Semantics(
+              button: true,
+              label: 'call'.tr(),
+              child: Material(
+                color: t.accent,""",
+         """          row([
+            if (isDesktop)
+              SizedBox(width: size)
+            else
+              Semantics(
+              button: true,
+              label: 'SIM call',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                canRequestFocus: false,
+                onTap: onSimCall,
+                child: SizedBox.square(
+                  dimension: size,
+                  child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    Icon(Icons.sim_card_outlined, size: size * 0.34, color: t.text2),
+                    Text('SIM', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: t.text2)),
+                  ]),
+                ),
+              ),
+            ),
+            Semantics(
+              button: true,
+              label: 'call'.tr(),
+              child: Material(
+                color: const Color(0xFF22C55E),"""),
+        ("""                  child: SizedBox.square(dimension: size * 1.04, child: Icon(Icons.call, size: size * 0.4, color: t.onAccent)),""",
+         """                  child: SizedBox.square(dimension: size * 1.04, child: Icon(Icons.call, size: size * 0.4, color: Colors.white)),"""),
+    ])
+
+    # ── Native SIM call (ACTION_CALL / ACTION_DIAL) ───────────────────────
+    sub("lib/sip/native_bridge.dart", [
+        ("""  Future<void> openCallScreen() => _invoke('openCallScreen');""",
+         """  Future<void> openCallScreen() => _invoke('openCallScreen');
+
+  /// Call [number] through the SIM. [direct] starts the call at once
+  /// (CALL_PHONE granted); otherwise the system dialer opens pre-filled.
+  Future<void> simCall(String number, {required bool direct}) =>
+      _invoke('simCall', {'number': number, 'direct': direct});"""),
+    ])
+    sub("android/app/src/main/AndroidManifest.xml", [
+        ("""    <uses-permission android:name="android.permission.READ_CONTACTS"/>""",
+         """    <uses-permission android:name="android.permission.READ_CONTACTS"/>
+    <!-- SIM calling from inside the app (asked only when the SIM button is used) -->
+    <uses-permission android:name="android.permission.CALL_PHONE"/>"""),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt", [
+        ("""                    "openCallScreen" -> {""",
+         """                    "simCall" -> {
+                        simCall(
+                            call.argument<String>("number") ?: "",
+                            call.argument<Boolean>("direct") ?: false,
+                        )
+                        result.success(null)
+                    }
+                    "openCallScreen" -> {"""),
+        ("""    private fun isBatteryExempt(): Boolean {""",
+         """    /** SIM call: direct when CALL_PHONE is granted, else the system
+     *  dialer opens with the number filled in. */
+    private fun simCall(number: String, direct: Boolean) {
+        if (number.isBlank()) return
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            appContext, android.Manifest.permission.CALL_PHONE,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val action = if (direct && granted) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(action, Uri.fromParts("tel", number, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { appContext.startActivity(intent) }
+    }
+
+    private fun isBatteryExempt(): Boolean {"""),
+    ])
+
+    # ── Recents: always-visible Search contacts + contact matches ─────────
+    path = APP / "lib/features/activity.dart"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        orig = text
+        text = text.replace("  bool _searching = false;\n", "")
+        text = re.sub(r"  void _closeSearch\(\) => setState\(\(\) \{\n.*?\n      \}\);\n\n", "", text, flags=re.S)
+        header = '''      Padding(
+        padding: const EdgeInsetsDirectional.fromSTEB(20, 16, 20, 8),
+        child: Row(children: [
+          Expanded(
+            child: Text('tabCalls'.tr(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w500, letterSpacing: -0.5)),
+          ),
+          StatusPill(compact: MediaQuery.sizeOf(context).width < 420),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: TextField(
+          controller: _search,
+          onChanged: (_) => setState(() {}),
+          decoration: InputDecoration(
+            isDense: true,
+            filled: true,
+            fillColor: t.surface2,
+            prefixIcon: const Icon(Icons.search),
+            hintText: 'searchContacts'.tr(),
+            suffixIcon: query.isEmpty
+                ? null
+                : IconButton(
+                    tooltip: 'close'.tr(),
+                    icon: const Icon(Icons.close),
+                    onPressed: () => setState(_search.clear),
+                  ),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(28),
+              borderSide: BorderSide.none,
+            ),
+          ),
+        ),
+      ),
+      const SizedBox(height: 12),
+'''
+        text, n = re.subn(
+            r"      Padding\(\n        padding: const EdgeInsetsDirectional\.fromSTEB\(20, 10, 12, 10\),.*?      SingleChildScrollView\(",
+            header + "      SingleChildScrollView(",
+            text, count=1, flags=re.S)
+        if n == 0 and "searchContacts'.tr()" not in text:
+            missing.append("activity.dart: Recents header anchor not found")
+        if text != orig:
+            path.write_text(text, encoding="utf-8", newline="\n")
+    else:
+        missing.append("lib/features/activity.dart: file missing")
+
+    sub("lib/features/activity.dart", [
+        ("""              if (groups.isEmpty) {""",
+         """              final contactMatches = query.isEmpty
+                  ? const <PhoneContact>[]
+                  : contacts.contacts
+                      .where((c) => matchesQuery(query, [c.name, ...c.numbers]))
+                      .take(20)
+                      .toList();
+              if (groups.isEmpty && contactMatches.isEmpty) {"""),
+        ("""              final rows = <Widget>[];""",
+         """              final rows = <Widget>[
+                for (final c in contactMatches)
+                  ListTile(
+                    leading: Avatar(c.name, size: 48),
+                    title: Text(c.name, maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    subtitle: Text(c.numbers.first, maxLines: 1, overflow: TextOverflow.ellipsis),
+                    trailing: const Icon(Icons.call, color: Color(0xFF22C55E)),
+                    onTap: () => placeCall(context, ref, c.numbers.first, name: c.name),
+                  ),
+              ];"""),
+        # Time under the name, chevron on the right (phone Recents style).
+        ("""                    if (!open) ...[const SizedBox(height: 4), _Strip(g)],""",
+         """                    Text('${_dayLabel(g.day)} · ${_hm(g.latest)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: t.text2)),
+                    if (!open) ...[const SizedBox(height: 4), _Strip(g)],"""),
+        ("""                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Text(_hm(g.latest), style: TextStyle(fontSize: 12, color: unread ? t.accentText : t.grey)),
+                  const SizedBox(height: 6),""",
+         """                Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(color: t.surface2, shape: BoxShape.circle),
+                    child: Icon(Icons.chevron_right, size: 18, color: t.text2),
+                  ),
+                  const SizedBox(height: 6),"""),
+    ])
+
+    # ── Person sheet: SIM call option next to SIP call ────────────────────
+    sub("lib/features/contacts_screen.dart", [
+        ("""        if (numbers.length > 1) ...[""",
+         """        if (!isDesktop)
+          option(Icons.sim_card_outlined, 'SIM call', sub: number, onTap: () async {
+            nav.pop();
+            await placeSimCall(context, number);
+          }),
+        if (numbers.length > 1) ...["""),
+    ])
+
+    # ── Test: BD number matching for Google contacts ──────────────────────
+    write("test/phone_ui_test.dart", '''import 'package:flutter_test/flutter_test.dart';
+import 'package:medut_phone/core/contacts.dart';
+
+void main() {
+  test('Google contact numbers match local dialled numbers', () {
+    expect(ContactsService.normalize('+8801712345678'),
+        ContactsService.normalize('01712345678'));
+    expect(ContactsService.normalize('+880 1712-345678'),
+        ContactsService.normalize('01712 345678'));
+  });
+}
+''')
+
+
+def speaker_fix():
+    """Boss bug 2026-12-27: loudspeaker turned on before the call is
+    received switched itself off on connect. initCallRoute() forced the
+    earpiece; now the user's route choice is remembered and re-applied
+    after connect (Telecom can also reset it, so re-apply delayed too)."""
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/PhoneEngine.kt", [
+        ("""    private var route = "earpiece\"""",
+         """    private var route = "earpiece"
+
+    /** The output the user picked (speaker/earpiece/headset). Kept across
+     *  connect so a loudspeaker chosen while ringing stays on. */
+    private var userRoute: String? = null
+    private var lastRouteReapply = 0L"""),
+        ("""    /** When a call connects: a connected headset wins, otherwise the earpiece. */
+    private fun initCallRoute() {
+        refreshRoutes()
+        val pick = Runnable {
+            if (routes.isEmpty()) refreshRoutes()
+            val headset = ofKind(AudioRoute.Kind.BLUETOOTH) ?: ofKind(AudioRoute.Kind.WIRED_HEADSET)
+            if (headset != null && !headset.isActive) selectRoute(headset.id)
+            else if (headset == null && route == "speaker") setRoute("earpiece")
+        }
+        if (routes.isEmpty()) main.postDelayed(pick, 400) else pick.run()
+    }""",
+         """    /** When a call connects: the user's chosen output wins (a loudspeaker
+     *  turned on while ringing stays on); otherwise a connected headset,
+     *  else the earpiece. Re-applied shortly after connect because Telecom
+     *  can reset the route as the call goes active. */
+    private fun initCallRoute() {
+        refreshRoutes()
+        val pick = Runnable {
+            if (routes.isEmpty()) refreshRoutes()
+            val chosen = userRoute
+            if (chosen != null) {
+                setRoute(chosen)
+                main.postDelayed({
+                    if (userRoute == chosen && calls.any { it.phase == Phase.ACTIVE || it.phase == Phase.HELD }) {
+                        setRoute(chosen)
+                    }
+                }, 700)
+                return@Runnable
+            }
+            val headset = ofKind(AudioRoute.Kind.BLUETOOTH) ?: ofKind(AudioRoute.Kind.WIRED_HEADSET)
+            if (headset != null && !headset.isActive) selectRoute(headset.id)
+            else if (headset == null && route == "speaker") setRoute("earpiece")
+        }
+        if (routes.isEmpty()) main.postDelayed(pick, 400) else pick.run()
+    }"""),
+        ("""    /** A headset or speaker came or went (mute comes from onCallAudioStateChanged). */
+    private fun onRoutesChanged() = refreshRoutes()""",
+         """    /** A headset or speaker came or went (mute comes from onCallAudioStateChanged).
+     *  If the system reset the route away from the user's choice during a
+     *  live call, put it back (throttled so it cannot loop). */
+    private fun onRoutesChanged() {
+        refreshRoutes()
+        val chosen = userRoute ?: return
+        val now = System.currentTimeMillis()
+        if (route != chosen &&
+            calls.any { it.phase == Phase.ACTIVE || it.phase == Phase.HELD } &&
+            now - lastRouteReapply > 2000
+        ) {
+            lastRouteReapply = now
+            main.postDelayed({ if (userRoute == chosen) setRoute(chosen) }, 300)
+        }
+    }"""),
+        ("""    private fun toggleSpeaker() {
+        val on = route == "speaker"
+        val target = if (on) preferredNonSpeaker() else ofKind(AudioRoute.Kind.SPEAKER)
+        if (target != null) return selectRoute(target.id)""",
+         """    private fun toggleSpeaker() {
+        val on = route == "speaker"
+        userRoute = if (on) "earpiece" else "speaker"
+        val target = if (on) preferredNonSpeaker() else ofKind(AudioRoute.Kind.SPEAKER)
+        if (target != null) return selectRoute(target.id)"""),
+        ("""    private fun selectRoute(id: String) {
+        val r = routes.firstOrNull { it.id == id }
+        if (r != null) route = kindName(r.kind)""",
+         """    private fun selectRoute(id: String) {
+        val r = routes.firstOrNull { it.id == id }
+        if (r != null) {
+            route = kindName(r.kind)
+            userRoute = route
+        }"""),
+        ("""    private fun setRoute(kind: String) {""",
+         """    private fun setRoute(kind: String) {
+        userRoute = kind"""),
+        ("""        if (calls.isEmpty()) {
+            routes = emptyList()
+            route = "earpiece"
+        }""",
+         """        if (calls.isEmpty()) {
+            routes = emptyList()
+            route = "earpiece"
+            userRoute = null
+        }"""),
+    ])
+
+
 
 def main():
     if not (APP / "pubspec.yaml").exists():
@@ -1793,6 +2305,8 @@ def main():
     windows_audit_fixes()
     merge_quality_fixes()
     call_history_reasons()
+    phone_ui()
+    speaker_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
