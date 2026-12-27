@@ -4410,9 +4410,9 @@ def dialer_keyboard_fix_v024():
                               key: const ValueKey('typed-number'),
                               maxLines: 1,
                               style: mono(context,
-                                  size: 36,
+                                  size: 40,
                                   weight: FontWeight.w600,
-                                  color: t.text),
+                                  color: const Color(0xFF00E676)),
                             ),
                           ),
                         )
@@ -4423,7 +4423,7 @@ def dialer_keyboard_fix_v024():
     // Desktop refocus can select all text; re-assert the collapsed"""),
         # Compact keys fit the card: number row never squeezed out.
         ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)",
-         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.052).clamp(34.0, 50.0)"),
+         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.050).clamp(34.0, 46.0)"),
         ("""class _Key extends StatelessWidget {
   const _Key({required this.digit, required this.letters, required this.size, required this.onTap, this.onLongPress});
   final String digit, letters;
@@ -4520,6 +4520,69 @@ class _KeyState extends State<_Key> {
     );
   }
 }"""),
+    ])
+    # Keyboard like the phone sample only: spread keys, larger
+    # digits/letters, clear-all arrow instead of copy/paste icons.
+    sub("lib/features/dialer.dart", [
+        ("""                IconButton(
+                  tooltip: 'paste'.tr(),
+                  icon: const Icon(Icons.content_paste, size: 20),
+                  color: t.text2,
+                  onPressed: _paste,
+                ),""",
+         "                const SizedBox(width: 48),"),
+        ("""                IconButton(
+                  tooltip: 'copy'.tr(),
+                  icon: const Icon(Icons.content_copy, size: 20),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : _copy,
+                ),""",
+         """                IconButton(
+                  tooltip: 'Clear all',
+                  icon: const Icon(Icons.backspace_outlined, size: 26),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : () => _setNumber(''),
+                ),"""),
+        ("      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [",
+         "      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: ["),
+        ("fontSize: size * 0.46,", "fontSize: size * 0.58,"),
+        ("height: size * 0.17,", "height: size * 0.20,"),
+        ("fontSize: size * 0.14,", "fontSize: size * 0.15,"),
+    ])
+    sub("lib/features/dialer.dart", [
+        ("""  Future<void> _copy() async {
+    if (_number.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: _number));
+    _focus.requestFocus();
+  }
+
+""", ""),
+    ])
+    sub("test/keypad_test.dart", [
+        ("destination field: keyboard typing, paste, copy, keypad sync",
+         "destination field: keyboard typing, paste, clear-all, keypad sync"),
+        ("    String? copied;\n", ""),
+        ("""      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+""", ""),
+        ("""    // Copy button puts the destination on the clipboard.
+    await tester.tap(find.byTooltip('copy'));
+    await tester.pump();
+    expect(copied, '+8801712345678');""",
+         """    expect(find.byTooltip('copy'), findsNothing);
+    await tester.tap(find.byTooltip('Clear all'));
+    await tester.pump();
+    expect(find.text('+8801712345678'), findsNothing);"""),
+        ("""    // Paste button inserts the cleaned clipboard number.
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    await tester.tap(find.byTooltip('paste'));
+    await tester.pump();
+    expect(find.text('01712345678'), findsOneWidget);""",
+         """    await tester.enterText(find.byType(TextField), '01712 345-678');
+    await tester.pump();
+    expect(find.text('01712345678'), findsOneWidget);"""),
     ])
     sub("test/dialer_sheet_test.dart", [
         ("""    var hidden = false;""",
