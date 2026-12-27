@@ -2972,6 +2972,16 @@ String _recentWhen(DateTime d) {
         ("                                height: 56,", "                                height: 54,"),
     ])
 
+
+    # Removed from the UI above; delete so analysis has no unused code.
+    path = APP / "lib/features/activity.dart"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        text = re.sub(r"/// All · Missed · Recorded · Messages.*?\n}\n\n", "", text, count=1, flags=re.S)
+        text = re.sub(r"class _Strip extends StatelessWidget \{.*?\n}\n", "", text, count=1, flags=re.S)
+        text = re.sub(r"class _Chip extends StatelessWidget \{.*?\n}\n", "", text, count=1, flags=re.S)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
     # ── SIM 2 fix: robust PhoneAccountHandle matching + fallbacks ────────
     path = APP / "android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt"
     if path.exists():
