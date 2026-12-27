@@ -4107,7 +4107,7 @@ void main() {
               left: 12,
               right: 12,
               bottom: 8,
-              height: 500,
+              height: 400,
               child: KeypadPage(
                 addCallMode: ValueNotifier(false),
                 sheet: true,
@@ -4130,12 +4130,95 @@ void main() {
     // The number row must have real height on screen (not clipped away).
     expect(tester.getSize(field).height, greaterThan(30));
     expect(tester.getRect(field).bottom, lessThan(640));
+    // Number sits at the TOP of the smaller dialer card.
+    expect(tester.getRect(field).top, lessThan(320));
     await tester.tap(find.byTooltip('Hide dialer'));
     expect(hidden, isTrue);
   });
 }
 ''')
 
+
+
+
+def dialer_small_number_top_fix():
+    """Boss test 2026-12-27 evening: previous fix still failed on his
+    phone -- dialer would not hide, Contacts/Settings dead while open,
+    typed number not shown. Root cause: card height was
+    0.82*body clamped >=430 while content (hide row + status banner +
+    number block + keypad sized from SCREEN height) needs ~480 at a
+    640px-tall display, so the column overflowed and clipped the
+    number; the regression test used an unrealistic 500px card and
+    passed anyway. Fix: smaller card (70%), compact keys sized to fit
+    the card, no status banner in compact mode, typed number moved to
+    the TOP of the dialer, whole drag handle tappable to hide, and a
+    version bump so the update is visible/verifiable on the phone."""
+    # Smaller card: Recents stay visible above, bottom bar stays clear.
+    sub("lib/features/shell.dart", [
+        ("              final dialerHeight = (box.maxHeight * 0.82).clamp(430.0, 640.0);",
+         "              final dialerHeight = (box.maxHeight * 0.70).clamp(400.0, 560.0);"),
+    ])
+    sub("lib/features/dialer.dart", [
+        # No registration banner inside the compact card (space + noise).
+        ("      if (selected != null && reg != RegStatus.registered)",
+         "      if (!widget.compact && selected != null && reg != RegStatus.registered)"),
+        # Compact keypad: smaller keys that always fit the smaller card.
+        ("""      _Keypad(
+        onKey: _press,""",
+         """      _Keypad(
+        compact: widget.compact,
+        onKey: _press,"""),
+        ("  const _Keypad({required this.onKey, required this.onCall, required this.onSimCall, required this.sims, required this.onBackspace, required this.onClear});",
+         "  const _Keypad({required this.onKey, required this.onCall, required this.onSimCall, required this.sims, required this.onBackspace, required this.onClear, this.compact = false});"),
+        ("""  final VoidCallback? onBackspace, onClear;""",
+         """  final VoidCallback? onBackspace, onClear;
+  final bool compact;"""),
+        ("      final size = math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.078).clamp(44.0, 72.0);",
+         "      final size = compact\n          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)\n          : math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.078).clamp(44.0, 72.0);"),
+        # Whole drag-handle row hides the dialer, not just the arrow.
+        ("""            SizedBox(
+              height: 44,
+              child: Stack(children: [""",
+         """            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onHide ?? () => Navigator.maybePop(context),
+              child: SizedBox(
+              height: 44,
+              child: Stack(children: ["""),
+        ("""                ),
+              ]),
+            ),
+            Expanded(
+              child: DialerScreen(""",
+         """                ),
+              ]),
+              ),
+            ),
+            Expanded(
+              child: DialerScreen("""),
+    ])
+    # Typed number at the TOP of the dialer, matches below it.
+    path = APP / "lib/features/dialer.dart"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        a_start = text.find("            Expanded(\n              child: matches.isEmpty")
+        b_marker = "            Padding(\n              padding: const EdgeInsets.symmetric(horizontal: 12),"
+        b_start = text.find(b_marker)
+        if a_start != -1 and b_start != -1 and a_start < b_start:
+            b_end_marker = "            const SizedBox(height: 10),\n"
+            b_end = text.find(b_end_marker, b_start)
+            if b_end == -1:
+                missing.append("dialer.dart: number block end not found")
+            else:
+                b_end += len(b_end_marker)
+                block_a = text[a_start:b_start]
+                block_b = text[b_start:b_end]
+                text = text[:a_start] + block_b + block_a + text[b_end:]
+                path.write_text(text, encoding="utf-8", newline="\n")
+        elif a_start == -1 or b_start == -1:
+            missing.append("dialer.dart: number/matches blocks not found")
+    # Version bump lives in prepare-shadow.ps1 (it rewrites pubspec
+    # version before this script runs): 0.2.1+8.
 
 
 def main():
@@ -4165,6 +4248,7 @@ def main():
     exact_phone_ui_and_sim2_fix()
     default_dialer()
     dialer_contacts_fix()
+    dialer_small_number_top_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
