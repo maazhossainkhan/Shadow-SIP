@@ -2998,6 +2998,11 @@ String _recentWhen(DateTime d) {
     expect(find.text('4'), findsOneWidget);"""),
     ])
 
+
+    sub("lib/features/activity.dart", [
+        ("import 'status.dart';\n", ""),
+    ])
+
     # ── SIM 2 fix: robust PhoneAccountHandle matching + fallbacks ────────
     path = APP / "android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt"
     if path.exists():
