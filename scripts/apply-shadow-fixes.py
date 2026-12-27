@@ -4039,14 +4039,14 @@ class DialerScreen"""),
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:medut_phone/core/accounts.dart';
-import 'package:medut_phone/core/contacts.dart';
-import 'package:medut_phone/core/db.dart';
-import 'package:medut_phone/core/providers.dart';
-import 'package:medut_phone/core/settings.dart';
-import 'package:medut_phone/core/theme.dart';
-import 'package:medut_phone/features/dialer.dart';
-import 'package:medut_phone/sip/sip_service.dart';
+import 'package:shadow_sip/core/accounts.dart';
+import 'package:shadow_sip/core/contacts.dart';
+import 'package:shadow_sip/core/db.dart';
+import 'package:shadow_sip/core/providers.dart';
+import 'package:shadow_sip/core/settings.dart';
+import 'package:shadow_sip/core/theme.dart';
+import 'package:shadow_sip/features/dialer.dart';
+import 'package:shadow_sip/sip/sip_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeDb extends ChangeNotifier implements LocalDb {
