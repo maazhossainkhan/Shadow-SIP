@@ -2681,6 +2681,421 @@ import 'package:permission_handler/permission_handler.dart';"""),
     ])
 
 
+def exact_phone_ui_and_sim2_fix():
+    """Boss 2026-12-27: interface exactly like his phone calling app
+    screenshot (black Recents, search pill, plain rows, dialpad card with
+    plain keys, joined green SIM 1/SIM 2 pill, bottom pill + dialpad
+    circle), and SIM 2 calling must work. SIM buttons are labelled
+    SIM 1 / SIM 2 (Boss: carrier name not required)."""
+    import re
+
+    # ── Black phone-app theme, dark by default ───────────────────────────
+    sub("lib/core/settings.dart", [
+        ("String get themeMode => _s('theme', 'system');",
+         "String get themeMode => _s('theme', 'dark');"),
+    ])
+    sub("lib/core/theme.dart", [
+        ("    bg: Color(0xFF0C0E10),\n    surface: Color(0xFF131619),\n    surface2: Color(0xFF1B1F24),\n    border: Color(0xFF262B31),\n    text: Color(0xFFECEFF2),\n    text2: Color(0xFFA6AEB7),",
+         "    bg: Color(0xFF000000),\n    surface: Color(0xFF262626),\n    surface2: Color(0xFF333333),\n    border: Color(0xFF333333),\n    text: Color(0xFFFFFFFF),\n    text2: Color(0xFF9E9E9E),"),
+        ("    nav: Color(0xFF0C0E10),", "    nav: Color(0xFF000000),"),
+        ("""    avatars: [
+      (Color(0xFF084E65), Color(0xFF9BDCF2)),
+      (Color(0xFF2E1A4A), Color(0xFFC4A2FA)),
+      (Color(0xFF38261A), Color(0xFFF4B27A)),
+      (Color(0xFF162A3D), Color(0xFF8EC0F2)),
+    ],""",
+         """    avatars: [
+      (Color(0xFF4A4A4A), Color(0xFFFFFFFF)),
+      (Color(0xFF4A4A4A), Color(0xFFFFFFFF)),
+      (Color(0xFF4A4A4A), Color(0xFFFFFFFF)),
+      (Color(0xFF4A4A4A), Color(0xFFFFFFFF)),
+    ],"""),
+    ])
+
+    # ── Recents: centred title, ⋮, search pill, plain rows ───────────────
+    sub("lib/features/activity.dart", [
+        ("""        child: Row(children: [
+          Expanded(
+            child: Text('tabCalls'.tr(),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 34, fontWeight: FontWeight.w500, letterSpacing: -0.5)),
+          ),
+          StatusPill(compact: MediaQuery.sizeOf(context).width < 420),
+        ]),""",
+         """        child: Row(children: [
+          const SizedBox(width: 48),
+          Expanded(
+            child: Text('tabCalls'.tr(),
+                textAlign: TextAlign.center,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+          ),
+          const SizedBox(
+            width: 48,
+            child: Icon(Icons.more_vert, size: 24),
+          ),
+        ]),"""),
+        ("        padding: const EdgeInsetsDirectional.fromSTEB(20, 16, 20, 8),",
+         "        padding: const EdgeInsetsDirectional.fromSTEB(16, 14, 16, 10),"),
+        ("        padding: const EdgeInsets.symmetric(horizontal: 20),\n        child: TextField(",
+         "        padding: const EdgeInsets.symmetric(horizontal: 16),\n        child: TextField("),
+        ("            fillColor: t.surface2,", "            fillColor: t.surface,"),
+        # No filter track in the phone app screenshot.
+        ("""      const SizedBox(height: 12),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        child: _FilterTrack(value: _filter, onChanged: (f) => setState(() => _filter = f)),
+      ),
+      const SizedBox(height: 8),""",
+         "      const SizedBox(height: 10),"),
+        # No day headers; the date sits in each row's subtitle.
+        ("""                if (g.day != lastDay) {
+                  rows.add(Padding(
+                    padding: const EdgeInsetsDirectional.fromSTEB(20, 12, 20, 4),
+                    child: Text(_dayLabel(g.day), style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: t.text2)),
+                  ));
+                  lastDay = g.day;
+                }""",
+         """                if (g.day != lastDay) {
+                  lastDay = g.day;
+                }"""),
+        ("                Avatar(title, size: 44, colors: owed > 0 ? (t.dangerSoft, t.missed) : null),",
+         "                Avatar(title, size: 52, colors: owed > 0 ? (t.dangerSoft, t.missed) : null),"),
+        ("            padding: EdgeInsetsDirectional.fromSTEB(open ? 10 : 20, 8, open ? 10 : 16, 8),",
+         "            padding: EdgeInsetsDirectional.fromSTEB(open ? 10 : 24, 10, open ? 10 : 20, 10),"),
+        ("""                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: unread ? FontWeight.w800 : FontWeight.w700,
+                          color: owed > 0 ? t.missed : t.text,
+                        )),""",
+         """                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: unread ? FontWeight.w700 : FontWeight.w400,
+                          color: owed > 0 ? t.missed : t.text,
+                        )),"""),
+        ("                    Text('${_dayLabel(g.day)} · ${_hm(g.latest)}',",
+         "                    Text(_recentWhen(g.latest),"),
+        ("                        style: TextStyle(fontSize: 13, color: t.text2)),",
+         "                        style: TextStyle(fontSize: 14, color: t.text2)),"),
+        ("                    if (!open) ...[const SizedBox(height: 4), _Strip(g)],",
+         "                    const SizedBox(height: 2),"),
+        ("""                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(color: t.surface2, shape: BoxShape.circle),
+                    child: Icon(Icons.chevron_right, size: 18, color: t.text2),
+                  ),""",
+         """                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(color: t.surface, shape: BoxShape.circle),
+                    child: Icon(Icons.chevron_right, size: 20, color: t.text2),
+                  ),"""),
+        ("String _hm(DateTime d) => DateFormat.Hm().format(d);",
+         """String _hm(DateTime d) => DateFormat.Hm().format(d);
+
+/// Phone-app subtitle: "1:29 PM Bangladesh" today, "Dec 26 Bangladesh"
+/// before that.
+String _recentWhen(DateTime d) {
+  final now = DateTime.now();
+  final today = DateTime(now.year, now.month, now.day);
+  final day = DateTime(d.year, d.month, d.day);
+  final when = day == today ? DateFormat.jm().format(d) : DateFormat.MMMd().format(d);
+  return '$when Bangladesh';
+}"""),
+    ])
+
+    # ── Bottom pill + dialpad circle beside it ───────────────────────────
+    sub("lib/features/shell.dart", [
+        ("""      floatingActionButton: _tab < 2
+          ? FloatingActionButton(
+              tooltip: 'tabKeypad'.tr(),
+              onPressed: _openKeypad,
+              backgroundColor: const Color(0xFF22C55E),
+              foregroundColor: Colors.white,
+              shape: const CircleBorder(),
+              child: const Icon(Icons.dialpad),
+            )
+          : null,""",
+         "      floatingActionButton: null,"),
+        ("      bottomNavigationBar: _BottomNav(index: _tab, onTap: _selectTab, tokens: t),",
+         "      bottomNavigationBar: _BottomNav(index: _tab, onTap: _selectTab, tokens: t, onKeypad: _tab < 2 ? _openKeypad : null),"),
+        ("""class _BottomNav extends ConsumerWidget {
+  const _BottomNav({required this.index, required this.onTap, required this.tokens});
+  final int index;
+  final ValueChanged<int> onTap;
+  final Tokens tokens;""",
+         """class _BottomNav extends ConsumerWidget {
+  const _BottomNav({required this.index, required this.onTap, required this.tokens, this.onKeypad});
+  final int index;
+  final ValueChanged<int> onTap;
+  final Tokens tokens;
+  final VoidCallback? onKeypad;"""),
+        ("""    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(28),
+        border: Border.all(color: t.border),
+        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.18), blurRadius: 16, offset: const Offset(0, 4))],
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.only(top: 8, bottom: 6),
+          child: Row(children: [""",
+         """    return SafeArea(
+      top: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+        child: Row(children: [
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                color: t.surface,
+                borderRadius: BorderRadius.circular(34),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+                child: Row(children: ["""),
+        ("""                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            width: 56,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: i == index ? t.accentSoft : Colors.transparent,
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                            child: Icon(items[i].$1, size: 21, color: i == index ? t.accentText : t.text2),
+                          ),""",
+         """                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 180),
+                            width: 64,
+                            height: 30,
+                            decoration: BoxDecoration(
+                              color: i == index ? t.surface2 : Colors.transparent,
+                              borderRadius: BorderRadius.circular(15),
+                            ),
+                            child: Icon(items[i].$1, size: 21, color: Colors.white),
+                          ),"""),
+        ("""                        Text(items[i].$2,
+                            style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: i == index ? FontWeight.w700 : FontWeight.w500,
+                                color: i == index ? t.accentText : t.text2)),""",
+         """                        Text(items[i].$2,
+                            style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: i == index ? FontWeight.w600 : FontWeight.w400,
+                                color: Colors.white)),"""),
+        ("""              ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// The Calls tab's badge:""",
+         """              ),
+                ]),
+              ),
+            ),
+          ),
+          if (onKeypad != null) ...[
+            const SizedBox(width: 12),
+            Semantics(
+              button: true,
+              label: 'tabKeypad'.tr(),
+              child: Material(
+                color: t.surface,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onKeypad,
+                  child: const SizedBox.square(
+                    dimension: 64,
+                    child: Icon(Icons.dialpad, size: 28, color: Colors.white),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+/// The Calls tab's badge:"""),
+        ("      (Icons.people_outline, 'tabContacts'.tr()),",
+         "      (Icons.person_outline, 'tabContacts'.tr()),"),
+    ])
+
+    # ── Dialpad card: plain keys, SIM 1 / SIM 2 pill ─────────────────────
+    sub("lib/features/dialer.dart", [
+        ("      heightFactor: 0.72,", "      heightFactor: 0.64,"),
+        ("        margin: const EdgeInsets.fromLTRB(8, 0, 8, 10),",
+         "        margin: const EdgeInsets.fromLTRB(16, 0, 16, 96),"),
+        ("          borderRadius: BorderRadius.circular(28),",
+         "          borderRadius: BorderRadius.circular(36),"),
+        ("""            const SizedBox(height: 10),
+            Container(
+              width: 44,
+              height: 5,
+              decoration: BoxDecoration(color: t.border, borderRadius: BorderRadius.circular(3)),
+            ),""",
+         "            const SizedBox(height: 18),"),
+        # Plain keys, no circles (screenshot).
+        ("        color: t.surface2,\n        shape: const CircleBorder(),",
+         "        color: Colors.transparent,\n        shape: const CircleBorder(),"),
+        ("              Text(digit, style: TextStyle(fontSize: size * 0.39, fontWeight: FontWeight.w500, height: 1)),",
+         "              Text(digit, style: TextStyle(fontSize: size * 0.46, fontWeight: FontWeight.w400, height: 1)),"),
+        ("                    style: TextStyle(fontSize: size * 0.125, fontWeight: FontWeight.w700, letterSpacing: 1.8, color: t.text2)),",
+         "                    style: TextStyle(fontSize: size * 0.14, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),"),
+        # SIM 1 / SIM 2 labels; both buttons always shown on mobile.
+        ("                      for (var i = 0; i < (sims.isEmpty ? 1 : sims.take(3).length); i++) ...[",
+         "                      for (var i = 0; i < (sims.isEmpty ? 2 : sims.take(2).length); i++) ...["),
+        ("                            label: sims.isEmpty ? 'SIM call' : 'Call with ${sims[i].name}',",
+         "                            label: 'Call with SIM ${sims.isEmpty ? i + 1 : sims[i].slot}',"),
+        ("                              onTap: () => onSimCall(sims.isEmpty ? null : sims[i].id),",
+         "                              onTap: () => onSimCall(sims.isEmpty ? -(i + 1) : sims[i].id),"),
+        ("                                      child: Text('${sims.isEmpty ? 1 : sims[i].slot}',",
+         "                                      child: Text('${sims.isEmpty ? i + 1 : sims[i].slot}',"),
+        ("                                    child: Text(sims.isEmpty ? 'SIM' : sims[i].name,",
+         "                                    child: Text('SIM ${sims.isEmpty ? i + 1 : sims[i].slot}',"),
+        ("                    color: const Color(0xFF22C55E),\n                    borderRadius: BorderRadius.circular(36),",
+         "                    color: const Color(0xFF00C853),\n                    borderRadius: BorderRadius.circular(27),"),
+        ("                                height: 56,", "                                height: 54,"),
+    ])
+
+    # ── SIM 2 fix: robust PhoneAccountHandle matching + fallbacks ────────
+    path = APP / "android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        if "sim2Robust" not in text:
+            new_fn = '''    /** sim2Robust: call directly through one chosen SIM.
+     *  subscriptionId > 0 is the real subscription id; a negative value
+     *  encodes the slot (-1 = SIM 1, -2 = SIM 2) when Android would not
+     *  report the SIM list. Matching is scored, not first-match: exact
+     *  handle id, id suffix, account label vs SIM/carrier name, then the
+     *  telephony account at the SIM's slot index (SIM 2's handle id is
+     *  not its subscription id on many phones, which is why SIM 2 used
+     *  to fail while SIM 1 worked). Every candidate is tried, then
+     *  slot-targeted ACTION_CALL variants, then the dialer. */
+    private fun simCallOn(number: String, subscriptionId: Int) {
+        if (number.isBlank()) return
+        val uri = Uri.fromParts("tel", number, null)
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            appContext, android.Manifest.permission.CALL_PHONE,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            runCatching {
+                appContext.startActivity(
+                    Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        val sims = simList()
+        val sim = if (subscriptionId > 0) {
+            sims.firstOrNull { it["id"] == subscriptionId }
+        } else {
+            sims.firstOrNull { it["slot"] == -subscriptionId }
+        }
+        val subId = (sim?.get("id") as? Int) ?: subscriptionId
+        val slot = ((sim?.get("slot") as? Int) ?: if (subscriptionId < 0) -subscriptionId else 1) - 1
+        val names = listOfNotNull(sim?.get("name") as? String, sim?.get("carrier") as? String)
+            .map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val telecom = appContext.getSystemService(android.telecom.TelecomManager::class.java)
+        val all = runCatching { telecom?.callCapablePhoneAccounts }.getOrNull().orEmpty()
+        // Telephony (SIM) accounts only: the SIP account must never win.
+        val telephony = all.filter { h ->
+            val pkg = h.componentName.packageName.lowercase()
+            val cls = h.componentName.className.lowercase()
+            "phone" in pkg || "telecom" in pkg || "telephony" in cls || "pstn" in cls
+        }.ifEmpty { all }
+        fun score(h: android.telecom.PhoneAccountHandle, index: Int): Int {
+            val label = runCatching { telecom?.getPhoneAccount(h)?.label?.toString() }
+                .getOrNull()?.trim()?.lowercase().orEmpty()
+            return when {
+                subId > 0 && h.id == subId.toString() -> 100
+                subId > 0 && h.id.endsWith(":$subId") -> 90
+                subId > 0 && h.id.endsWith("_$subId") -> 85
+                label.isNotEmpty() && label in names -> 80
+                label.isNotEmpty() && names.any { it in label || label in it } -> 70
+                index == slot -> 60
+                else -> 0
+            }
+        }
+        val candidates = telephony.withIndex()
+            .map { (i, h) -> h to score(h, i) }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .map { it.first }
+        android.util.Log.d(
+            "ShadowSIP",
+            "simCallOn sub=$subId slot=$slot accounts=" +
+                telephony.joinToString { "${it.id}@${it.componentName.packageName}" } +
+                " candidates=" + candidates.joinToString { it.id },
+        )
+        if (telecom != null) {
+            for (handle in candidates) {
+                val extras = android.os.Bundle()
+                extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                if (runCatching { telecom.placeCall(uri, extras) }.isSuccess) return
+            }
+        }
+        // OEM fallbacks, strongest first. "subscription" must be a Long
+        // on several OEM dialers; an Int there is silently ignored and
+        // the call falls back to SIM 1 or fails.
+        val attempts = listOf(
+            Intent(Intent.ACTION_CALL, uri)
+                .putExtra("subscription", subId.toLong())
+                .putExtra("com.android.phone.extra.slot", slot)
+                .putExtra("slot", slot)
+                .putExtra("simSlot", slot)
+                .putExtra("com.android.phone.force.slot", true),
+            Intent(Intent.ACTION_CALL, uri)
+                .putExtra("subscription", subId)
+                .putExtra("slot", slot),
+            Intent(Intent.ACTION_CALL, uri),
+            Intent(Intent.ACTION_DIAL, uri),
+        )
+        for (intent in attempts) {
+            if (candidates.isNotEmpty()) {
+                intent.putExtra(
+                    android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE,
+                    candidates.first(),
+                )
+            }
+            if (runCatching {
+                    appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.isSuccess) return
+        }
+    }
+
+'''
+            text2, n = re.subn(
+                r"    /\*\* Call directly through one chosen SIM.*?    private fun isBatteryExempt",
+                lambda m: new_fn + "    private fun isBatteryExempt",
+                text, count=1, flags=re.S)
+            if n == 0:
+                missing.append("NativeBridge.kt: simCallOn anchor not found")
+            else:
+                # simList also reports the carrier name for label matching.
+                text2 = text2.replace(
+                    '                "name" to name,\n',
+                    '                "name" to name,\n                "carrier" to (info.carrierName?.toString() ?: ""),\n',
+                    1)
+                path.write_text(text2, encoding="utf-8", newline="\n")
+    else:
+        missing.append("NativeBridge.kt: file missing")
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -2705,6 +3120,7 @@ def main():
     speaker_fix()
     sim_call_buttons()
     dialer_card_and_incoming_fix()
+    exact_phone_ui_and_sim2_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
