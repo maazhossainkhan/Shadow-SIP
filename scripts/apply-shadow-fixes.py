@@ -3566,6 +3566,464 @@ def default_dialer():
             path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def dialer_contacts_fix():
+    """Boss 2026-12-27: typed number invisible in the dialer sheet,
+    hide/show button dead, Google contacts missing, and bottom
+    Contacts/Settings untappable while the dialer is open.
+    Causes: sheet too short for keypad+number (number clipped), no hide
+    button in compact mode, modal barrier covering the bottom bar, and
+    flutter_contacts excluding non-visible (Google) contacts by default
+    plus simultaneous permission prompts cancelling each other."""
+    # ── Dialer sheet: taller card, visible number, working hide button ──
+    sub("lib/features/dialer.dart", [
+        ("""class KeypadPage extends StatelessWidget {
+  const KeypadPage({super.key, required this.addCallMode, this.sheet = false, this.initialNumber = ''});
+  final ValueNotifier<bool> addCallMode;
+  final String initialNumber;""",
+         """class KeypadPage extends StatelessWidget {
+  const KeypadPage({super.key, required this.addCallMode, this.sheet = false, this.initialNumber = '', this.onHide});
+  final ValueNotifier<bool> addCallMode;
+  final String initialNumber;
+
+  /// Inline (non-modal) dialer: hide instead of popping a route, so the
+  /// bottom Contacts/Settings bar stays tappable while it is open.
+  final VoidCallback? onHide;"""),
+        ("""    final t = context.t;
+    // Card over the lower part of Recents, which stays visible above.
+    return FractionallySizedBox(
+      heightFactor: 0.64,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 96),""",
+         """    final t = context.t;
+    // Card over the lower part of Recents, which stays visible above.
+    // Tall enough for the number row AND the keypad: at 0.64 the
+    // keypad squeezed the typed number out of sight.
+    return Container("""),
+        ("""          child: Column(children: [
+            const SizedBox(height: 18),
+            Expanded(
+              child: DialerScreen(
+                addCallMode: addCallMode,
+                initialNumber: initialNumber,
+                compact: true,
+                onClose: () => Navigator.maybePop(context),
+              ),
+            ),
+          ]),""",
+         """          child: Column(children: [
+            // Drag handle + hide button (compact mode had no way to close).
+            SizedBox(
+              height: 44,
+              child: Stack(children: [
+                Center(
+                  child: Container(
+                    width: 44,
+                    height: 5,
+                    decoration: BoxDecoration(color: t.border, borderRadius: BorderRadius.circular(3)),
+                  ),
+                ),
+                PositionedDirectional(
+                  end: 8,
+                  top: 2,
+                  child: Semantics(
+                    button: true,
+                    label: 'Hide dialer',
+                    child: IconButton(
+                      tooltip: 'Hide dialer',
+                      icon: const Icon(Icons.keyboard_arrow_down, size: 30),
+                      color: t.text2,
+                      onPressed: onHide ?? () => Navigator.maybePop(context),
+                    ),
+                  ),
+                ),
+              ]),
+            ),
+            Expanded(
+              child: DialerScreen(
+                addCallMode: addCallMode,
+                initialNumber: initialNumber,
+                compact: true,
+                onClose: onHide ?? () => Navigator.maybePop(context),
+              ),
+            ),
+          ]),"""),
+        # Number row: fixed height so it can never be squeezed away.
+        ("""            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(children: [""",
+         """            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox(
+                height: 58,
+                child: Row(children: ["""),
+        ("""                IconButton(
+                  tooltip: 'copy'.tr(),
+                  icon: const Icon(Icons.content_copy, size: 20),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : _copy,
+                ),
+              ]),
+            ),""",
+         """                IconButton(
+                  tooltip: 'copy'.tr(),
+                  icon: const Icon(Icons.content_copy, size: 20),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : _copy,
+                ),
+                ]),
+              ),
+            ),"""),
+        ("""                onClose: onHide ?? () => Navigator.maybePop(context),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+class DialerScreen""",
+         """                onClose: onHide ?? () => Navigator.maybePop(context),
+              ),
+            ),
+          ]),
+        ),
+    );
+  }
+}
+
+class DialerScreen"""),
+        # Smaller keys on short screens so number + keypad always fit.
+        ("      final size = math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.092).clamp(54.0, 78.0);",
+         "      final size = math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.078).clamp(44.0, 72.0);"),
+    ])
+
+    # ── Shell: inline dialer (no modal barrier over the bottom bar),
+    #    toggle hide/show, tabs work while open, sequential permissions ──
+    sub("lib/features/shell.dart", [
+        ("class _HomeShellState extends ConsumerState<HomeShell> {",
+         "class _HomeShellState extends ConsumerState<HomeShell> with WidgetsBindingObserver {"),
+        ("""  int _tab = 0; // Calls
+  final _addCallMode = ValueNotifier<bool>(false);""",
+         """  int _tab = 0; // Calls
+  bool _keypadOpen = false;
+  String _keypadInitial = '';
+  int _keypadEpoch = 0;
+  final _addCallMode = ValueNotifier<bool>(false);"""),
+        ("""    // Phone-style: ask for the address book (incl. Google contacts) up
+    // front on mobile so Recents and Contacts show names, not numbers.
+    if (!isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(contactsProvider).load(ask: true);
+        _checkIncomingPermissions();
+        // Offer to become the default dialer (at most once a day).
+        NativeBridge.instance.requestDialerRole();
+      });
+    }""",
+         """    // Phone-style: ask for the address book (incl. Google contacts) up
+    // front on mobile so Recents and Contacts show names, not numbers.
+    // One permission at a time: simultaneous prompts cancel each other
+    // on Android, which left contacts empty.
+    if (!isDesktop) {
+      WidgetsBinding.instance.addObserver(this);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _startupPermissions());
+    }"""),
+        ("""  @override
+  void dispose() {
+    for (final s in _subs) {""",
+         """  Future<void> _startupPermissions() async {
+    if (!mounted) return;
+    await ref.read(contactsProvider).load(ask: true);
+    if (!mounted) return;
+    await _checkIncomingPermissions();
+    if (!mounted) return;
+    // Offer to become the default dialer (at most once a day).
+    NativeBridge.instance.requestDialerRole();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from Settings (e.g. contacts permission just granted): reload.
+    if (state == AppLifecycleState.resumed && !isDesktop && mounted) {
+      ref.read(contactsProvider).load();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    for (final s in _subs) {"""),
+        ("""  void _selectTab(int i) {
+    setState(() => _tab = i);""",
+         """  void _selectTab(int i) {
+    // Bottom Contacts/Settings must work with the dialer open: switching
+    // tab hides the dialer and shows that tab.
+    setState(() {
+      _tab = i;
+      _keypadOpen = false;
+    });
+    if (i == 1 && !isDesktop) ref.read(contactsProvider).load();"""),
+        ("""  /// The keypad as a bottom sheet over Recents/Contacts, like the
+  /// phone's own calling app.
+  void _openKeypad([String initialNumber = '']) {
+    _addCallMode.value = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.18),
+      builder: (_) => KeypadPage(addCallMode: _addCallMode, sheet: true, initialNumber: initialNumber),
+    );
+  }""",
+         """  /// The keypad as an inline card over Recents/Contacts, like the
+  /// phone's own calling app. NOT a modal sheet: its barrier covered
+  /// the bottom bar, so Contacts/Settings could not be tapped and the
+  /// dialpad button could not hide it. The button toggles hide/show.
+  void _openKeypad([String initialNumber = '']) {
+    _addCallMode.value = false;
+    setState(() {
+      if (_keypadOpen && initialNumber.isEmpty) {
+        _keypadOpen = false;
+      } else {
+        _keypadOpen = true;
+        _keypadInitial = initialNumber;
+        _keypadEpoch++;
+      }
+    });
+  }
+
+  void _hideKeypad() {
+    if (mounted) setState(() => _keypadOpen = false);
+  }"""),
+        ("""      body: SafeArea(
+        bottom: false,
+        child: Column(children: [
+          if (sip.hasCall) _ReturnToCallBar(sip: sip),
+          Expanded(
+            child: IndexedStack(index: _tab, children: const [
+              ActivityScreen(),
+              ContactsScreen(),
+              SettingsScreen(),
+            ]),
+          ),
+        ]),
+      ),
+      bottomNavigationBar: _BottomNav(index: _tab, onTap: _selectTab, tokens: t, onKeypad: _tab < 2 ? _openKeypad : null),""",
+         """      body: SafeArea(
+        bottom: false,
+        child: Column(children: [
+          if (sip.hasCall) _ReturnToCallBar(sip: sip),
+          Expanded(
+            child: LayoutBuilder(builder: (context, box) {
+              final dialerHeight = (box.maxHeight * 0.82).clamp(430.0, 640.0);
+              return Stack(children: [
+                Positioned.fill(
+                  child: IndexedStack(index: _tab, children: const [
+                    ActivityScreen(),
+                    ContactsScreen(),
+                    SettingsScreen(),
+                  ]),
+                ),
+                if (_keypadOpen)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 8,
+                    height: dialerHeight > box.maxHeight - 16 ? box.maxHeight - 16 : dialerHeight,
+                    child: KeypadPage(
+                      key: ValueKey(_keypadEpoch),
+                      addCallMode: _addCallMode,
+                      sheet: true,
+                      initialNumber: _keypadInitial,
+                      onHide: _hideKeypad,
+                    ),
+                  ),
+              ]);
+            }),
+          ),
+        ]),
+      ),
+      bottomNavigationBar: _BottomNav(index: _tab, onTap: _selectTab, tokens: t, onKeypad: _openKeypad, keypadOpen: _keypadOpen),"""),
+        ("  const _BottomNav({required this.index, required this.onTap, required this.tokens, this.onKeypad});",
+         "  const _BottomNav({required this.index, required this.onTap, required this.tokens, this.onKeypad, this.keypadOpen = false});"),
+        ("""  final VoidCallback? onKeypad;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {""",
+         """  final VoidCallback? onKeypad;
+  final bool keypadOpen;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {"""),
+        ("                    child: Icon(Icons.dialpad, size: 28, color: Colors.white),",
+         "                    child: Icon(keypadOpen ? Icons.keyboard_arrow_down : Icons.dialpad, size: 28, color: Colors.white),"),
+    ])
+
+    # ── Contacts: include Google (non-visible) contacts, surface state ──
+    sub("lib/core/contacts.dart", [
+        ("""  List<PhoneContact> contacts = [];
+  final Map<String, String> _byNumber = {};
+  bool permitted = false;""",
+         """  List<PhoneContact> contacts = [];
+  final Map<String, String> _byNumber = {};
+  bool permitted = false;
+  bool loading = false;
+  String? loadError;"""),
+        ("""  Future<void> load({bool ask = false}) async {
+    if (isDesktop) return _loadDesktop();
+    try {""",
+         """  Future<void> load({bool ask = false}) async {
+    if (isDesktop) return _loadDesktop();
+    if (loading) return;
+    loading = true;
+    try {"""),
+        ("""      permitted = await FlutterContacts.requestPermission(readonly: true);
+      if (!permitted) {
+        notifyListeners();
+        return;
+      }
+      // The whole device address book: phone + Google account contacts
+      // synced to the phone all come through here once permitted.
+      final list = await FlutterContacts.getContacts(withProperties: true);""",
+         """      permitted = await FlutterContacts.requestPermission(readonly: true);
+      if (!permitted) {
+        notifyListeners();
+        return;
+      }
+      // The whole device address book: phone + Google account contacts.
+      // Google contacts are often "non-visible" (not in a visible group)
+      // and flutter_contacts excludes them by default — that left the
+      // Contacts tab empty. Include them, with their accounts.
+      FlutterContacts.config.includeNonVisibleOnAndroid = true;
+      final list = await FlutterContacts.getContacts(withProperties: true, withAccounts: true);
+      loadError = null;"""),
+        ("""    } catch (_) {
+      // No address book on this platform / build.
+    }
+  }""",
+         """    } catch (e) {
+      loadError = '$e';
+      debugPrint('contacts load failed: $e');
+      notifyListeners();
+    } finally {
+      loading = false;
+    }
+  }"""),
+    ])
+
+    # ── Contacts screen: Allow retries, then opens Settings if denied;
+    #    permitted-but-empty gets a reload card instead of a blank tab ──
+    sub("lib/features/contacts_screen.dart", [
+        ("import 'package:flutter_riverpod/flutter_riverpod.dart';",
+         "import 'package:flutter_riverpod/flutter_riverpod.dart';\nimport 'package:permission_handler/permission_handler.dart' show openAppSettings;"),
+        ("""                  else if (!isDesktop && !contacts.permitted && q.isEmpty)
+                    _AllowContacts(onAllow: () => contacts.load(ask: true)),""",
+         """                  else if (!isDesktop && !contacts.permitted && q.isEmpty)
+                    _AllowContacts(onAllow: () async {
+                      await contacts.load(ask: true);
+                      // Denied for good: Android will not prompt again,
+                      // so take the user to the app's permission page.
+                      if (!contacts.permitted) await openAppSettings();
+                    })
+                  else if (!isDesktop && contacts.permitted && contacts.contacts.isEmpty && q.isEmpty)
+                    _AllowContacts(onAllow: () => contacts.load(ask: true)),"""),
+    ])
+
+    # ── Regression test: sheet at a short phone size shows the typed
+    #    number and the hide button actually hides ──
+    write("test/dialer_sheet_test.dart", '''import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:medut_phone/core/accounts.dart';
+import 'package:medut_phone/core/contacts.dart';
+import 'package:medut_phone/core/db.dart';
+import 'package:medut_phone/core/providers.dart';
+import 'package:medut_phone/core/settings.dart';
+import 'package:medut_phone/core/theme.dart';
+import 'package:medut_phone/features/dialer.dart';
+import 'package:medut_phone/sip/sip_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeDb extends ChangeNotifier implements LocalDb {
+  @override
+  Future<List<CallRecord>> calls({int limit = 300}) async => const [];
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+void main() {
+  testWidgets('dialer card: typed number visible, hide button hides',
+      (tester) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('plugins.it_nomads.com/flutter_secure_storage'),
+            (_) async => null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('medut/native'), (_) async => null);
+    SharedPreferences.setMockInitialValues({
+      'accounts':
+          '[{"id":"a1","name":"Office PBX","user":"201","domain":"pbx.example.com","isDefault":true}]',
+    });
+    final store = await AccountStore.load();
+    final settings = await AppSettings.load();
+    final db = _FakeDb();
+    final sip = SipService(store: store, settings: settings, db: db);
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var hidden = false;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        settingsProvider.overrideWith((_) => settings),
+        accountsProvider.overrideWith((_) => store),
+        dbProvider.overrideWith((_) => db),
+        contactsProvider.overrideWith((_) => ContactsService()),
+        sipProvider.overrideWith((_) => sip),
+      ],
+      child: MaterialApp(
+        theme: ThemeData(
+            useMaterial3: true, extensions: const [Tokens.light]),
+        home: Scaffold(
+          body: Stack(children: [
+            const Positioned.fill(child: Text('Recents')),
+            Positioned(
+              left: 12,
+              right: 12,
+              bottom: 8,
+              height: 500,
+              child: KeypadPage(
+                addCallMode: ValueNotifier(false),
+                sheet: true,
+                onHide: () => hidden = true,
+              ),
+            ),
+          ]),
+        ),
+      ),
+    ));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    for (final d in ['0', '1', '7', '1', '2']) {
+      await tester.tap(find.text(d).first);
+      await tester.pump();
+    }
+    final field = find.byType(TextField);
+    expect(field, findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, '01712');
+    // The number row must have real height on screen (not clipped away).
+    expect(tester.getSize(field).height, greaterThan(30));
+    expect(tester.getRect(field).bottom, lessThan(640));
+    await tester.tap(find.byTooltip('Hide dialer'));
+    expect(hidden, isTrue);
+  });
+}
+''')
+
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -3592,6 +4050,7 @@ def main():
     dialer_card_and_incoming_fix()
     exact_phone_ui_and_sim2_fix()
     default_dialer()
+    dialer_contacts_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
