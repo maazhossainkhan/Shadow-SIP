@@ -2305,6 +2305,220 @@ def speaker_fix():
     ])
 
 
+BOTTOM_ROW = "          if (isDesktop)\n            row([\n              SizedBox(width: size),\n              Semantics(\n                button: true,\n                label: 'call'.tr(),\n                child: Material(\n                  color: const Color(0xFF22C55E),\n                  shape: const CircleBorder(),\n                  child: InkWell(\n                    customBorder: const CircleBorder(),\n                    canRequestFocus: false,\n                    onTap: onCall,\n                    child: SizedBox.square(dimension: size * 1.04, child: Icon(Icons.call, size: size * 0.4, color: Colors.white)),\n                  ),\n                ),\n              ),\n              SizedBox.square(\n                dimension: size,\n                child: onBackspace == null\n                    ? null\n                    : ExcludeFocus(\n                        child: IconButton(\n                          tooltip: 'delete'.tr(),\n                          iconSize: 26,\n                          color: t.text2,\n                          onPressed: onBackspace,\n                          icon: GestureDetector(onLongPress: onClear, child: const Icon(Icons.backspace_outlined)),\n                        ),\n                      ),\n              ),\n            ])\n          else\n            Padding(\n              padding: const EdgeInsets.symmetric(horizontal: 12),\n              child: Row(children: [\n                // Green split pill: one button per SIM, real carrier name.\n                Expanded(\n                  child: Material(\n                    color: const Color(0xFF22C55E),\n                    borderRadius: BorderRadius.circular(28),\n                    child: Row(children: [\n                      for (var i = 0; i < (sims.isEmpty ? 1 : sims.take(3).length); i++) ...[\n                        if (i > 0) Container(width: 1, height: 32, color: Colors.white24),\n                        Expanded(\n                          child: Semantics(\n                            button: true,\n                            label: sims.isEmpty ? 'SIM call' : 'Call with ${sims[i].name}',\n                            child: InkWell(\n                              borderRadius: BorderRadius.circular(28),\n                              canRequestFocus: false,\n                              onTap: () => onSimCall(sims.isEmpty ? null : sims[i].id),\n                              child: SizedBox(\n                                height: 56,\n                                child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [\n                                  Stack(clipBehavior: Clip.none, children: [\n                                    const Icon(Icons.call, size: 20, color: Colors.white),\n                                    Positioned(\n                                      right: -6,\n                                      bottom: -4,\n                                      child: Text('${sims.isEmpty ? 1 : sims[i].slot}',\n                                          style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w800, color: Colors.white)),\n                                    ),\n                                  ]),\n                                  const SizedBox(width: 10),\n                                  Flexible(\n                                    child: Text(sims.isEmpty ? 'SIM' : sims[i].name,\n                                        maxLines: 1,\n                                        overflow: TextOverflow.ellipsis,\n                                        style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: Colors.white)),\n                                  ),\n                                ]),\n                              ),\n                            ),\n                          ),\n                        ),\n                      ],\n                    ]),\n                  ),\n                ),\n                const SizedBox(width: 8),\n                // SIP button beside the SIM buttons.\n                Semantics(\n                  button: true,\n                  label: 'SIP call',\n                  child: Material(\n                    color: t.accent,\n                    borderRadius: BorderRadius.circular(28),\n                    child: InkWell(\n                      borderRadius: BorderRadius.circular(28),\n                      canRequestFocus: false,\n                      onTap: onCall,\n                      child: SizedBox(\n                        width: 82,\n                        height: 56,\n                        child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [\n                          Icon(Icons.call, size: 20, color: t.onAccent),\n                          const SizedBox(width: 5),\n                          Text('SIP', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: t.onAccent)),\n                        ]),\n                      ),\n                    ),\n                  ),\n                ),\n                SizedBox(\n                  width: 44,\n                  height: 56,\n                  child: onBackspace == null\n                      ? null\n                      : ExcludeFocus(\n                          child: IconButton(\n                            tooltip: 'delete'.tr(),\n                            iconSize: 24,\n                            color: t.text2,\n                            onPressed: onBackspace,\n                            icon: GestureDetector(onLongPress: onClear, child: const Icon(Icons.backspace_outlined)),\n                          ),\n                        ),\n                ),\n              ]),\n            ),\n"
+
+SIM_TEST = "import 'package:flutter_test/flutter_test.dart';\nimport 'package:shadow_sip/sip/native_bridge.dart';\n\nvoid main() {\n  test('SIM list keeps real carrier names in slot order', () {\n    final sims = NativeBridge.parseSimList([\n      {'id': 1, 'slot': 1, 'name': 'Teletalk 3G'},\n      {'id': 2, 'slot': 2, 'name': 'Banglalink'},\n    ]);\n    expect(sims.length, 2);\n    expect(sims[0].name, 'Teletalk 3G');\n    expect(sims[1].slot, 2);\n    expect(NativeBridge.parseSimList(null), isEmpty);\n    expect(NativeBridge.parseSimList([\n      {'id': 3, 'slot': 2, 'name': ''},\n    ]).single.name, 'SIM 2');\n  });\n}\n"
+
+def sim_call_buttons():
+    """Boss 2026-12-27: dialpad bottom shows the two SIMs by their real
+    carrier/display names (SubscriptionManager) as green buttons; tapping
+    one calls directly through that SIM from inside the app
+    (TelecomManager.placeCall with that SIM's PhoneAccountHandle), and a
+    SIP button beside them calls through SIP."""
+    import re
+
+    # ── Dart bridge: SIM list + per-SIM call ──────────────────────────────
+    sub("lib/sip/native_bridge.dart", [
+        ("""  Future<void> simCall(String number, {required bool direct}) =>
+      _invoke('simCall', {'number': number, 'direct': direct});""",
+         """  Future<void> simCall(String number, {required bool direct}) =>
+      _invoke('simCall', {'number': number, 'direct': direct});
+
+  /// Parse the native SIM list: subscription id, slot (1-based) and the
+  /// SIM's real display/carrier name, in slot order.
+  static List<({int id, int slot, String name})> parseSimList(Object? r) => [
+        for (final e in (r as List<Object?>? ?? const []))
+          if (e is Map)
+            (
+              id: (e['id'] as num?)?.toInt() ?? -1,
+              slot: (e['slot'] as num?)?.toInt() ?? 1,
+              name: (e['name']?.toString().trim().isNotEmpty ?? false)
+                  ? e['name'].toString().trim()
+                  : 'SIM ${(e['slot'] as num?)?.toInt() ?? 1}',
+            ),
+      ];
+
+  /// The phone's active SIMs with their real names (empty without the
+  /// phone permission or on desktop).
+  Future<List<({int id, int slot, String name})>> simList() async =>
+      parseSimList(await _invoke<List<Object?>>('simList'));
+
+  /// Call [number] directly through the SIM with [subscriptionId].
+  Future<void> simCallOn(String number, int subscriptionId) =>
+      _invoke('simCallOn', {'number': number, 'subscriptionId': subscriptionId});"""),
+    ])
+
+    # ── Dialer: load SIM names, green SIM buttons + SIP button ───────────
+    sub("lib/features/dialer.dart", [
+        ("""Future<void> placeSimCall(String number) async {
+  if (number.trim().isEmpty || isDesktop) return;
+  final s = await Permission.phone.request();
+  await NativeBridge.instance.simCall(number.trim(), direct: s.isGranted);
+}""",
+         """Future<void> placeSimCall(String number, {int? subscriptionId}) async {
+  if (number.trim().isEmpty || isDesktop) return;
+  final s = await Permission.phone.request();
+  if (subscriptionId != null && s.isGranted) {
+    await NativeBridge.instance.simCallOn(number.trim(), subscriptionId);
+  } else {
+    await NativeBridge.instance.simCall(number.trim(), direct: s.isGranted);
+  }
+}"""),
+        ("""  List<CallRecord> _recent = const [];""",
+         """  List<CallRecord> _recent = const [];
+
+  /// Active SIMs with real names for the green dialpad buttons.
+  List<({int id, int slot, String name})> _sims = const [];"""),
+        ("""    _loadRecent();
+    _db.addListener(_loadRecent);""",
+         """    _loadRecent();
+    _db.addListener(_loadRecent);
+    _loadSims();"""),
+        ("""  Future<void> _simCall() async {
+    if (_number.isEmpty) return;
+    await placeSimCall(_number);
+    if (mounted) widget.onClose?.call();
+  }""",
+         """  Future<void> _loadSims() async {
+    if (isDesktop) return;
+    // Phone permission lets Android report the SIMs' real names.
+    await Permission.phone.request();
+    final sims = await NativeBridge.instance.simList();
+    if (mounted && sims.isNotEmpty) setState(() => _sims = sims);
+  }
+
+  Future<void> _simCall([int? subscriptionId]) async {
+    if (_number.isEmpty) return;
+    await placeSimCall(_number, subscriptionId: subscriptionId);
+    if (mounted) widget.onClose?.call();
+  }"""),
+        ("""      _Keypad(
+        onKey: _press,
+        onCall: _call,
+        onSimCall: _simCall,""",
+         """      _Keypad(
+        onKey: _press,
+        onCall: _call,
+        onSimCall: _simCall,
+        sims: _sims,"""),
+        ("""class _Keypad extends StatelessWidget {
+  const _Keypad({required this.onKey, required this.onCall, required this.onSimCall, required this.onBackspace, required this.onClear});
+  final ValueChanged<String> onKey;
+  final VoidCallback onCall, onSimCall;""",
+         """class _Keypad extends StatelessWidget {
+  const _Keypad({required this.onKey, required this.onCall, required this.onSimCall, required this.sims, required this.onBackspace, required this.onClear});
+  final ValueChanged<String> onKey;
+  final VoidCallback onCall;
+  final ValueChanged<int?> onSimCall;
+
+  /// Active SIMs (id, slot, real name) for the green call buttons.
+  final List<({int id, int slot, String name})> sims;"""),
+    ])
+
+    # Bottom row: green split pill with each SIM's name + SIP button.
+    path = APP / "lib/features/dialer.dart"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        if "simButtons" not in text and "Call with " not in text:
+            bottom = BOTTOM_ROW
+            text, n = re.subn(
+                r"          row\(\[\n            if \(isDesktop\).*?\n          \]\),\n",
+                lambda m: bottom, text, count=1, flags=re.S)
+            if n == 0:
+                missing.append("dialer.dart: keypad bottom row anchor not found")
+            else:
+                path.write_text(text, encoding="utf-8", newline="\n")
+    else:
+        missing.append("lib/features/dialer.dart: file missing")
+
+    # ── Native: SubscriptionManager names + TelecomManager per-SIM call ──
+    sub("android/app/src/main/AndroidManifest.xml", [
+        ("""    <uses-permission android:name="android.permission.CALL_PHONE"/>""",
+         """    <uses-permission android:name="android.permission.CALL_PHONE"/>
+    <!-- Read the SIMs' real carrier names for the dialpad buttons -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE"/>"""),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt", [
+        ("""                    "openCallScreen" -> {""",
+         """                    "simList" -> result.success(simList())
+                    "simCallOn" -> {
+                        simCallOn(
+                            call.argument<String>("number") ?: "",
+                            call.argument<Int>("subscriptionId") ?: -1,
+                        )
+                        result.success(null)
+                    }
+                    "openCallScreen" -> {"""),
+        ("""    private fun isBatteryExempt(): Boolean {""",
+         """    /** Active SIMs with real display/carrier names, in slot order.
+     *  Empty without READ_PHONE_STATE. */
+    private fun simList(): List<Map<String, Any>> {
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            appContext, android.Manifest.permission.READ_PHONE_STATE,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) return emptyList()
+        val sm = appContext.getSystemService(android.telephony.SubscriptionManager::class.java)
+            ?: return emptyList()
+        val list = runCatching { sm.activeSubscriptionInfoList }.getOrNull().orEmpty()
+        return list.sortedBy { it.simSlotIndex }.map { info ->
+            val name = info.displayName?.toString()?.takeIf { it.isNotBlank() }
+                ?: info.carrierName?.toString()?.takeIf { it.isNotBlank() }
+                ?: "SIM ${info.simSlotIndex + 1}"
+            mapOf<String, Any>(
+                "id" to info.subscriptionId,
+                "slot" to info.simSlotIndex + 1,
+                "name" to name,
+            )
+        }
+    }
+
+    /** Call directly through one chosen SIM from inside the app:
+     *  TelecomManager.placeCall with that SIM's PhoneAccountHandle.
+     *  Falls back to a slot-targeted ACTION_CALL, then the dialer. */
+    private fun simCallOn(number: String, subscriptionId: Int) {
+        if (number.isBlank()) return
+        val uri = Uri.fromParts("tel", number, null)
+        val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+            appContext, android.Manifest.permission.CALL_PHONE,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            runCatching {
+                appContext.startActivity(
+                    Intent(Intent.ACTION_DIAL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+            return
+        }
+        val telecom = appContext.getSystemService(android.telecom.TelecomManager::class.java)
+        val sim = simList().firstOrNull { it["id"] == subscriptionId }
+        val handle = telecom?.callCapablePhoneAccounts?.firstOrNull { h ->
+            h.id == subscriptionId.toString() ||
+                h.id.endsWith(":$subscriptionId") ||
+                (sim != null && telecom.getPhoneAccount(h)?.label?.toString() == sim["name"])
+        }
+        if (telecom != null && handle != null) {
+            val extras = android.os.Bundle()
+            extras.putParcelable(android.telecom.TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+            if (runCatching { telecom.placeCall(uri, extras) }.isSuccess) return
+        }
+        // OEM fallback: ACTION_CALL carrying the chosen slot/subscription.
+        val slot = ((sim?.get("slot") as? Int) ?: 1) - 1
+        val intent = Intent(Intent.ACTION_CALL, uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra("com.android.phone.extra.slot", slot)
+            .putExtra("slot", slot)
+            .putExtra("simSlot", slot)
+            .putExtra("subscription", subscriptionId)
+            .putExtra("com.android.phone.force.slot", true)
+        runCatching { appContext.startActivity(intent) }
+    }
+
+    private fun isBatteryExempt(): Boolean {"""),
+    ])
+
+    write("test/sim_list_test.dart", SIM_TEST)
+
+
 
 def main():
     if not (APP / "pubspec.yaml").exists():
@@ -2328,6 +2542,7 @@ def main():
     call_history_reasons()
     phone_ui()
     speaker_fix()
+    sim_call_buttons()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
