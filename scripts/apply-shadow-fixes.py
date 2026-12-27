@@ -3096,6 +3096,445 @@ String _recentWhen(DateTime d) {
         missing.append("NativeBridge.kt: file missing")
 
 
+
+SIM_INCALL_KT = '''package com.medut.generic.phone.call
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Bundle
+import android.telecom.Call
+import android.telecom.CallAudioState
+import android.telecom.InCallService
+import android.view.Gravity
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * SIM in-call handling when Shadow SIP is the default dialer
+ * (ROLE_DIALER): Android hands every SIM call to this service, and
+ * SimCallActivity is the ringing / in-call screen for it.
+ */
+class SimInCallService : InCallService() {
+    override fun onCallAdded(call: Call) {
+        super.onCallAdded(call)
+        SimCallStore.service = this
+        SimCallStore.call = call
+        call.registerCallback(SimCallStore.callback)
+        SimCallActivity.open(this)
+        SimCallStore.notifyChanged()
+    }
+
+    override fun onCallRemoved(call: Call) {
+        super.onCallRemoved(call)
+        call.unregisterCallback(SimCallStore.callback)
+        if (SimCallStore.call == call) SimCallStore.call = null
+        SimCallStore.notifyChanged()
+    }
+
+    override fun onCallAudioStateChanged(audioState: CallAudioState) {
+        super.onCallAudioStateChanged(audioState)
+        SimCallStore.notifyChanged()
+    }
+}
+
+object SimCallStore {
+    var service: SimInCallService? = null
+    var call: Call? = null
+    var listener: (() -> Unit)? = null
+
+    val callback = object : Call.Callback() {
+        override fun onStateChanged(call: Call, state: Int) = notifyChanged()
+        override fun onDetailsChanged(call: Call, details: Call.Details) = notifyChanged()
+    }
+
+    fun notifyChanged() {
+        listener?.invoke()
+    }
+
+    fun number(): String =
+        call?.details?.handle?.schemeSpecificPart ?: ""
+
+    fun name(): String =
+        call?.details?.callerDisplayName?.takeIf { it.isNotBlank() } ?: number()
+
+    fun state(): Int = call?.state ?: Call.STATE_DISCONNECTED
+
+    fun answer() {
+        call?.answer(android.telecom.VideoProfile.STATE_AUDIO_ONLY)
+    }
+
+    fun disconnect() {
+        val c = call ?: return
+        if (c.state == Call.STATE_RINGING) c.reject(false, null) else c.disconnect()
+    }
+
+    fun toggleMute() {
+        val s = service ?: return
+        s.setMuted(!(s.callAudioState?.isMuted ?: false))
+        notifyChanged()
+    }
+
+    fun toggleSpeaker() {
+        val s = service ?: return
+        val route = s.callAudioState?.route ?: CallAudioState.ROUTE_EARPIECE
+        s.setAudioRoute(
+            if (route == CallAudioState.ROUTE_SPEAKER) CallAudioState.ROUTE_EARPIECE
+            else CallAudioState.ROUTE_SPEAKER,
+        )
+        notifyChanged()
+    }
+
+    fun dtmf(digit: Char) {
+        call?.playDtmfTone(digit)
+        call?.stopDtmfTone()
+    }
+}
+
+class SimCallActivity : Activity() {
+    private lateinit var title: TextView
+    private lateinit var subtitle: TextView
+    private lateinit var answerBtn: Button
+    private lateinit var endBtn: Button
+    private lateinit var muteBtn: Button
+    private lateinit var speakerBtn: Button
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundColor(Color.BLACK)
+            setPadding(48, 120, 48, 64)
+        }
+        title = TextView(this).apply {
+            textSize = 32f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+        }
+        subtitle = TextView(this).apply {
+            textSize = 17f
+            setTextColor(Color.rgb(158, 158, 158))
+            gravity = Gravity.CENTER
+            setPadding(0, 12, 0, 48)
+        }
+        root.addView(title)
+        root.addView(subtitle)
+        fun btn(label: String, bg: Int, onClick: () -> Unit) = Button(this).apply {
+            text = label
+            textSize = 18f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(bg)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 150,
+            ).apply { setMargins(24, 12, 24, 12) }
+            setOnClickListener { onClick() }
+        }
+        answerBtn = btn("Answer", Color.rgb(0, 200, 83)) { SimCallStore.answer() }
+        endBtn = btn("End call", Color.rgb(220, 38, 38)) { SimCallStore.disconnect() }
+        muteBtn = btn("Mute", Color.rgb(38, 38, 38)) { SimCallStore.toggleMute() }
+        speakerBtn = btn("Speaker", Color.rgb(38, 38, 38)) { SimCallStore.toggleSpeaker() }
+        root.addView(answerBtn)
+        root.addView(muteBtn)
+        root.addView(speakerBtn)
+        root.addView(endBtn)
+        setContentView(root)
+        SimCallStore.listener = { runOnUiThread { render() } }
+        render()
+    }
+
+    override fun onDestroy() {
+        if (SimCallStore.listener != null) SimCallStore.listener = null
+        super.onDestroy()
+    }
+
+    private fun render() {
+        val state = SimCallStore.state()
+        if (SimCallStore.call == null || state == Call.STATE_DISCONNECTED) {
+            finish()
+            return
+        }
+        title.text = SimCallStore.name()
+        subtitle.text = when (state) {
+            Call.STATE_RINGING -> "Incoming SIM call"
+            Call.STATE_DIALING, Call.STATE_CONNECTING -> "Calling…"
+            Call.STATE_ACTIVE -> "SIM call"
+            Call.STATE_HOLDING -> "On hold"
+            else -> SimCallStore.number()
+        }
+        answerBtn.visibility =
+            if (state == Call.STATE_RINGING) android.view.View.VISIBLE else android.view.View.GONE
+        endBtn.text = if (state == Call.STATE_RINGING) "Decline" else "End call"
+        val audio = SimCallStore.service?.callAudioState
+        muteBtn.text = if (audio?.isMuted == true) "Unmute" else "Mute"
+        speakerBtn.text =
+            if (audio?.route == CallAudioState.ROUTE_SPEAKER) "Speaker on" else "Speaker"
+    }
+
+    companion object {
+        fun open(context: Context) {
+            context.startActivity(
+                Intent(context, SimCallActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+        }
+    }
+}
+'''
+
+
+def default_dialer():
+    """Boss 2026-12-27: work as the phone's default dialer — ROLE_DIALER
+    request, InCallService for SIM calls, DIAL intent handling."""
+    # Manifest: dial intents, InCallService, permissions.
+    sub("android/app/src/main/AndroidManifest.xml", [
+        ("""            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>""",
+         """            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+            <!-- Default dialer: number links and the system dial button -->
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL"/>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="tel"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.CALL_BUTTON"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+            </intent-filter>
+        </activity>
+
+        <!-- SIM calls when Shadow SIP is the default dialer -->
+        <service
+            android:name=".call.SimInCallService"
+            android:exported="true"
+            android:permission="android.permission.BIND_INCALL_SERVICE">
+            <meta-data
+                android:name="android.telecom.IN_CALL_SERVICE_UI"
+                android:value="true"/>
+            <intent-filter>
+                <action android:name="android.telecom.InCallService"/>
+            </intent-filter>
+        </service>
+        <activity
+            android:name=".call.SimCallActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@style/CallTheme"/>"""),
+    ])
+    path = APP / "android/app/src/main/AndroidManifest.xml"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        for perm in ("READ_CALL_LOG", "WRITE_CALL_LOG", "ANSWER_PHONE_CALLS", "MANAGE_OWN_CALLS"):
+            line = f'    <uses-permission android:name="android.permission.{perm}"/>\n'
+            if perm not in text:
+                text = text.replace(
+                    '    <uses-permission android:name="android.permission.CALL_PHONE"/>\n',
+                    '    <uses-permission android:name="android.permission.CALL_PHONE"/>\n' + line, 1)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    write("android/app/src/main/kotlin/com/medut/generic/phone/call/SimInCall.kt", SIM_INCALL_KT)
+
+    # Native: role check/request + dial intent route.
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt", [
+        ("""                    "simList" -> result.success(simList())""",
+         """                    "isDefaultDialer" -> result.success(isDefaultDialer())
+                    "requestDialerRole" -> {
+                        requestDialerRole()
+                        result.success(null)
+                    }
+                    "simList" -> result.success(simList())"""),
+        ("""    private fun isBatteryExempt(): Boolean {""",
+         """    fun isDefaultDialer(): Boolean {
+        val telecom = appContext.getSystemService(android.telecom.TelecomManager::class.java)
+        return telecom?.defaultDialerPackage == appContext.packageName
+    }
+
+    /** Ask Android to make Shadow SIP the default dialer (ROLE_DIALER).
+     *  Prompted at most once a day from the UI; Settings can re-ask. */
+    fun requestDialerRole(force: Boolean = false) {
+        if (isDefaultDialer()) return
+        val prefs = appContext.getSharedPreferences("shadow", android.content.Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        if (!force && now - prefs.getLong("dialerPromptAt", 0) < 24 * 60 * 60 * 1000L) return
+        prefs.edit().putLong("dialerPromptAt", now).apply()
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            val rm = appContext.getSystemService(android.app.role.RoleManager::class.java)
+            if (rm != null && rm.isRoleAvailable(android.app.role.RoleManager.ROLE_DIALER) &&
+                !rm.isRoleHeld(android.app.role.RoleManager.ROLE_DIALER)
+            ) {
+                runCatching {
+                    appContext.startActivity(
+                        rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_DIALER)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    )
+                }
+                return
+            }
+        }
+        runCatching {
+            appContext.startActivity(
+                Intent(android.telecom.TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
+                    .putExtra(
+                        android.telecom.TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME,
+                        appContext.packageName,
+                    )
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+        }
+    }
+
+    private fun isBatteryExempt(): Boolean {"""),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/MainActivity.kt", [
+        ("""    private fun handleRoute(intent: Intent?) {
+        val route = intent?.getStringExtra(EXTRA_ROUTE) ?: return
+        intent.removeExtra(EXTRA_ROUTE)
+        NativeBridge.toDart("openRoute", mapOf("route" to route))
+    }""",
+         """    private fun handleRoute(intent: Intent?) {
+        // Default dialer: a tel: link / system dial opens our keypad
+        // with the number filled in.
+        if (intent?.action == Intent.ACTION_DIAL || intent?.action == Intent.ACTION_VIEW ||
+            intent?.action == Intent.ACTION_CALL_BUTTON
+        ) {
+            val number = intent.data?.schemeSpecificPart ?: ""
+            NativeBridge.toDart("openRoute", mapOf("route" to "dial:$number"))
+            return
+        }
+        val route = intent?.getStringExtra(EXTRA_ROUTE) ?: return
+        intent.removeExtra(EXTRA_ROUTE)
+        NativeBridge.toDart("openRoute", mapOf("route" to route))
+    }"""),
+    ])
+
+    # Dart: bridge, dial route with prefilled number, settings tile, prompt.
+    sub("lib/sip/native_bridge.dart", [
+        ("""  Future<void> simCallOn(String number, int subscriptionId) =>""",
+         """  Future<bool> isDefaultDialer() async =>
+      await _invoke<bool>('isDefaultDialer') ?? false;
+
+  Future<void> requestDialerRole() => _invoke('requestDialerRole');
+
+  Future<void> simCallOn(String number, int subscriptionId) =>"""),
+    ])
+    sub("lib/features/shell.dart", [
+        ("""  void _openKeypad() {
+    _addCallMode.value = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.18),
+      builder: (_) => KeypadPage(addCallMode: _addCallMode, sheet: true),
+    );
+  }""",
+         """  void _openKeypad([String initialNumber = '']) {
+    _addCallMode.value = false;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.18),
+      builder: (_) => KeypadPage(addCallMode: _addCallMode, sheet: true, initialNumber: initialNumber),
+    );
+  }"""),
+        ("""      case 'activity':""",
+         """      case final r when r.startsWith('dial:'):
+        setState(() => _tab = 0);
+        _openKeypad(r.substring(5));
+      case 'activity':"""),
+        ("""    if (!isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(contactsProvider).load(ask: true);
+        _checkIncomingPermissions();
+      });
+    }""",
+         """    if (!isDesktop) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(contactsProvider).load(ask: true);
+        _checkIncomingPermissions();
+        // Offer to become the default dialer (at most once a day).
+        NativeBridge.instance.requestDialerRole();
+      });
+    }"""),
+    ])
+    sub("lib/features/dialer.dart", [
+        ("""  const KeypadPage({super.key, required this.addCallMode, this.sheet = false});
+  final ValueNotifier<bool> addCallMode;""",
+         """  const KeypadPage({super.key, required this.addCallMode, this.sheet = false, this.initialNumber = ''});
+  final ValueNotifier<bool> addCallMode;
+  final String initialNumber;"""),
+        ("        body: SafeArea(child: DialerScreen(addCallMode: addCallMode, onClose: () => Navigator.maybePop(context))),",
+         "        body: SafeArea(child: DialerScreen(addCallMode: addCallMode, initialNumber: initialNumber, onClose: () => Navigator.maybePop(context))),"),
+        ("""              child: DialerScreen(
+                addCallMode: addCallMode,
+                compact: true,""",
+         """              child: DialerScreen(
+                addCallMode: addCallMode,
+                initialNumber: initialNumber,
+                compact: true,"""),
+        ("""  const DialerScreen({super.key, required this.addCallMode, this.onClose, this.compact = false});
+  final ValueNotifier<bool> addCallMode;""",
+         """  const DialerScreen({super.key, required this.addCallMode, this.onClose, this.compact = false, this.initialNumber = ''});
+  final ValueNotifier<bool> addCallMode;
+  final String initialNumber;"""),
+    ])
+    # Prefill the number field from a dial intent.
+    path = APP / "lib/features/dialer.dart"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        if "widget.initialNumber" not in text:
+            text = text.replace(
+                "  String _number = '';",
+                "  late String _number = widget.initialNumber;", 1)
+            text = text.replace(
+                "  final _controller = TextEditingController();",
+                "  late final _controller = TextEditingController(text: widget.initialNumber);", 1)
+            path.write_text(text, encoding="utf-8", newline="\n")
+    sub("lib/features/settings_screen.dart", [
+        ("""        SettingsSection(title: 'appearance'.tr(), children: [""",
+         """        SettingsSection(title: 'appearance'.tr(), children: [
+          SettingsTile(
+            icon: Icons.dialpad,
+            tint: t.success,
+            title: 'Default dialer',
+            subtitle: 'Make Shadow SIP the phone default dialer (SIM + SIP)',
+            onTap: () => NativeBridge.instance.requestDialerRole(),
+          ),"""),
+    ])
+    # Settings needs the bridge import if it does not have it yet.
+    path = APP / "lib/features/settings_screen.dart"
+    if path.exists():
+        text = path.read_text(encoding="utf-8")
+        if "native_bridge" not in text:
+            first_import = text.find("import ")
+            line_end = text.find("\n", first_import)
+            text = text[:line_end + 1] + "import '../sip/native_bridge.dart';\n" + text[line_end + 1:]
+            path.write_text(text, encoding="utf-8", newline="\n")
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -3121,6 +3560,7 @@ def main():
     sim_call_buttons()
     dialer_card_and_incoming_fix()
     exact_phone_ui_and_sim2_fix()
+    default_dialer()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
