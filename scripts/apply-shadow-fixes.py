@@ -2982,6 +2982,22 @@ String _recentWhen(DateTime d) {
         text = re.sub(r"class _Chip extends StatelessWidget \{.*?\n}\n", "", text, count=1, flags=re.S)
         path.write_text(text, encoding="utf-8", newline="\n")
 
+
+    sub("lib/features/activity.dart", [
+        ("  _Filter _filter = _Filter.all;", "  final _Filter _filter = _Filter.all;"),
+    ])
+    # Widget test follows the exact phone-app row (no chips/strip).
+    sub("test/calls_test.dart", [
+        ("""    // Four missed calls, all owed: the last two as chips, the rest as +2.
+    expect(find.text('4'), findsOneWidget);
+    expect(find.text('+2'), findsOneWidget);
+    expect(find.byIcon(Icons.call_missed), findsNWidgets(2));
+    // Sara's row carries her message.
+    expect(find.text('Sent the contract'), findsOneWidget);""",
+         """    // Four missed calls, all owed: the badge carries the count.
+    expect(find.text('4'), findsOneWidget);"""),
+    ])
+
     # ── SIM 2 fix: robust PhoneAccountHandle matching + fallbacks ────────
     path = APP / "android/app/src/main/kotlin/com/medut/generic/phone/NativeBridge.kt"
     if path.exists():
