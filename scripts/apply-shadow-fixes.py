@@ -4629,6 +4629,138 @@ class _KeyState extends State<_Key> {
     expect(contactsTapped, isTrue);"""),
     ])
 
+def dialer_v025_fix():
+    """Boss 2026-12-28: (1) long-press typed number must SELECT, not
+    auto-paste; (2) Contacts tap froze (full address-book reload on
+    every tab tap); (3) Recents top-right 3-dot was a plain Icon;
+    (4) typed-number area too big; (5) dialer open = full screen,
+    search bar hidden, like the demo dialer. Medut core untouched."""
+    # 1+4. No paste gesture; selectable number; smaller number area.
+    sub("lib/features/dialer.dart", [
+        ("          onLongPress: isDesktop ? null : _paste,",
+         "          onLongPress: null,"),
+        ("""                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              _number,
+                              key: const ValueKey('typed-number'),
+                              maxLines: 1,
+                              style: mono(context,
+                                  size: 40,
+                                  weight: FontWeight.w600,
+                                  color: const Color(0xFF00E676)),
+                            ),
+                          ),""",
+         """                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: SelectableText(
+                              _number,
+                              key: const ValueKey('typed-number'),
+                              maxLines: 1,
+                              enableInteractiveSelection: true,
+                              style: mono(context,
+                                  size: 34,
+                                  weight: FontWeight.w600,
+                                  color: const Color(0xFF00E676)),
+                            ),
+                          ),"""),
+        ("                height: 58,", "                height: 44,"),
+        ("""            SizedBox(
+              height: 32,""",
+         """            SizedBox(
+              height: 20,"""),
+        # Full-screen dialer: bigger keys fill the space.
+        ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.050).clamp(34.0, 46.0)",
+         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.068).clamp(44.0, 64.0)"),
+        ("          borderRadius: BorderRadius.circular(36),",
+         "          borderRadius: BorderRadius.zero,"),
+        ("""              child: SizedBox(
+              height: 44,
+              child: Stack(children: [""",
+         """              child: SizedBox(
+              height: 36,
+              child: Stack(children: ["""),
+    ])
+    # 5. Dialer fills the body (search bar covered), bottom nav stays.
+    sub("lib/features/shell.dart", [
+        ("""            child: LayoutBuilder(builder: (context, box) {
+              final dialerHeight = (box.maxHeight * 0.70).clamp(400.0, 560.0);
+              return Stack(children: [""",
+         """            child: LayoutBuilder(builder: (context, _) {
+              return Stack(children: ["""),
+        ("""                if (_keypadOpen)
+                  Positioned(
+                    left: 12,
+                    right: 12,
+                    bottom: 8,
+                    height: dialerHeight > box.maxHeight - 16 ? box.maxHeight - 16 : dialerHeight,
+                    child: KeypadPage(""",
+         """                if (_keypadOpen)
+                  Positioned.fill(
+                    child: KeypadPage("""),
+        # 2. Contacts: never reload a loaded address book on tab tap;
+        #    first load deferred past the tab-switch frame.
+        ("""    if (i == 1 && !isDesktop) ref.read(contactsProvider).load();""",
+         """    if (i == 1 && !isDesktop) {
+      final c = ref.read(contactsProvider);
+      if (c.contacts.isEmpty && !c.loading) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) ref.read(contactsProvider).load();
+        });
+      }
+    }"""),
+    ])
+    sub("lib/core/contacts.dart", [
+        ("""    if (loading) return;
+    loading = true;""",
+         """    if (loading) return;
+    // Already loaded: reloading the whole address book froze the UI
+    // on every Contacts tap / app resume. Only an explicit ask reloads.
+    if (!ask && contacts.isNotEmpty) return;
+    loading = true;"""),
+    ])
+    # 3. Real 3-dot menu: Settings / Refresh.
+    sub("lib/features/activity.dart", [
+        ("import 'dialer.dart';",
+         "import 'dialer.dart';\nimport 'settings_screen.dart';"),
+        ("""          const SizedBox(
+            width: 48,
+            child: Icon(Icons.more_vert, size: 24),
+          ),""",
+         """          SizedBox(
+            width: 48,
+            child: PopupMenuButton<String>(
+              key: const ValueKey('recents-menu'),
+              tooltip: 'More',
+              icon: const Icon(Icons.more_vert, size: 24),
+              onSelected: (v) {
+                if (v == 'settings') {
+                  Navigator.of(context).push(MaterialPageRoute(
+                    builder: (_) => const Scaffold(
+                      body: SafeArea(child: SettingsScreen()),
+                    ),
+                  ));
+                } else if (v == 'refresh') {
+                  setState(() {});
+                  ref.read(contactsProvider).load(ask: true);
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(value: 'settings', child: Text('settings'.tr())),
+                PopupMenuItem(value: 'refresh', child: Text('refresh'.tr())),
+              ],
+            ),
+          ),"""),
+    ])
+    # Tests: selectable number, full-height card still fits.
+    sub("test/dialer_sheet_test.dart", [
+        ("""    expect(tester.widget<Text>(shown).data, '01712');
+    expect(tester.getSize(shown).height, greaterThan(30));""",
+         """    expect(tester.widget<SelectableText>(shown).data, '01712');
+    expect(tester.getSize(shown).height, greaterThan(20));"""),
+    ])
+
+
 
 def main():
     if not (APP / "pubspec.yaml").exists():
@@ -4660,6 +4792,7 @@ def main():
     dialer_small_number_top_fix()
     incoming_sip_fix2()
     dialer_keyboard_fix_v024()
+    dialer_v025_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
