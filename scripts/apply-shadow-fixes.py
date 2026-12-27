@@ -3856,8 +3856,12 @@ class DialerScreen"""),
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {"""),
-        ("                    child: Icon(Icons.dialpad, size: 28, color: Colors.white),",
-         "                    child: Icon(keypadOpen ? Icons.keyboard_arrow_down : Icons.dialpad, size: 28, color: Colors.white),"),
+        ("""                  child: const SizedBox.square(
+                    dimension: 64,
+                    child: Icon(Icons.dialpad, size: 28, color: Colors.white),""",
+         """                  child: SizedBox.square(
+                    dimension: 64,
+                    child: Icon(keypadOpen ? Icons.keyboard_arrow_down : Icons.dialpad, size: 28, color: Colors.white),"""),
     ])
 
     # ── Contacts: include Google (non-visible) contacts, surface state ──
