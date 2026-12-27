@@ -3930,6 +3930,63 @@ class DialerScreen"""),
                     _AllowContacts(onAllow: () => contacts.load(ask: true)),"""),
     ])
 
+
+    # ── SIM calls must appear in Recents: they were placed natively and
+    #    never logged to the local call history ──
+    sub("lib/features/dialer.dart", [
+        ("""Future<void> placeSimCall(String number, {int? subscriptionId}) async {
+  if (number.trim().isEmpty || isDesktop) return;
+  final s = await Permission.phone.request();
+  if (subscriptionId != null && s.isGranted) {
+    await NativeBridge.instance.simCallOn(number.trim(), subscriptionId);
+  } else {
+    await NativeBridge.instance.simCall(number.trim(), direct: s.isGranted);
+  }
+}""",
+         """Future<void> placeSimCall(WidgetRef ref, String number,
+    {int? subscriptionId, String? name, String simLabel = 'SIM'}) async {
+  if (number.trim().isEmpty || isDesktop) return;
+  final s = await Permission.phone.request();
+  if (subscriptionId != null && s.isGranted) {
+    await NativeBridge.instance.simCallOn(number.trim(), subscriptionId);
+  } else {
+    await NativeBridge.instance.simCall(number.trim(), direct: s.isGranted);
+  }
+  // Log it: SIM calls bypass the SIP engine, so without this they never
+  // appeared in Recents. Duration is not known here (native call UI).
+  final contactName = (name != null && name.isNotEmpty)
+      ? name
+      : ref.read(contactsProvider).nameFor(number.trim());
+  await ref.read(dbProvider).addCall(CallRecord(
+        accountId: 'sim',
+        accountName: simLabel,
+        number: number.trim(),
+        name: contactName,
+        direction: CallDirection.outgoing,
+        result: CallResult.answered,
+        startedAt: DateTime.now(),
+        endReason: simLabel,
+      ));
+}"""),
+        ("""  Future<void> _simCall([int? subscriptionId]) async {
+    if (_number.isEmpty) return;
+    await placeSimCall(_number, subscriptionId: subscriptionId);""",
+         """  Future<void> _simCall([int? subscriptionId]) async {
+    if (_number.isEmpty) return;
+    final slot = subscriptionId == null
+        ? null
+        : subscriptionId < 0
+            ? -subscriptionId
+            : _sims.where((s) => s.id == subscriptionId).firstOrNull?.slot;
+    await placeSimCall(ref, _number,
+        subscriptionId: subscriptionId,
+        simLabel: slot == null ? 'SIM' : 'SIM $slot');"""),
+    ])
+    sub("lib/features/contacts_screen.dart", [
+        ("            await placeSimCall(number);",
+         "            await placeSimCall(ref, number, name: display);"),
+    ])
+
     # ── Regression test: sheet at a short phone size shows the typed
     #    number and the hide button actually hides ──
     write("test/dialer_sheet_test.dart", '''import 'package:flutter/material.dart';
