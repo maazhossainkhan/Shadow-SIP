@@ -4463,6 +4463,240 @@ def dialer_sample_fix():
     ])
 
 
+def dialer_v024_fix():
+    """Boss test v0.2.3 (2026-12-27 23:03): typed number not visible,
+    cannot tell which key was pressed, bottom Contacts/Settings dead
+    while the dialer is open. Root causes: the compact number was a
+    readOnly TextField (focus/cursor churn on every key press, fragile
+    rendering at 40px in a 58px row), keys were transparent with only a
+    faint default splash, and key size came from SCREEN height while
+    the card is 70% of the body, so on shorter/large-font phones the
+    column overflowed and clipped. Fix: plain big green Text display
+    in compact mode (FittedBox, never clipped), stateful keys with a
+    strong pressed highlight, taller card (78%) with keys sized to
+    fit it, and bottom-nav items on Material with visible splash.
+    Medut core untouched."""
+    # Taller card so number + keys always fit; bottom bar is outside
+    # the body, so it stays tappable.
+    sub("lib/features/shell.dart", [
+        ("              final dialerHeight = (box.maxHeight * 0.70).clamp(400.0, 560.0);",
+         "              final dialerHeight = (box.maxHeight * 0.78).clamp(440.0, 620.0);"),
+        # Bottom nav: Material + strong splash so taps visibly register.
+        ("""              Expanded(
+                child: Semantics(
+                  selected: i == index,
+                  button: true,
+                  child: InkWell(
+                    onTap: () => onTap(i),""",
+         """              Expanded(
+                child: Semantics(
+                  selected: i == index,
+                  button: true,
+                  child: Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                    borderRadius: BorderRadius.circular(20),
+                    splashColor: t.accent.withValues(alpha: 0.35),
+                    highlightColor: t.accent.withValues(alpha: 0.22),
+                    onTap: () => onTap(i),"""),
+        ("""                      ]),
+                    ),
+                  ),
+                ),
+              ),
+                ]),""",
+         """                      ]),
+                    ),
+                    ),
+                  ),
+                ),
+              ),
+                ]),"""),
+    ])
+    sub("lib/features/dialer.dart", [
+        # Compact number: plain Text, not a readOnly TextField. The
+        # field grabbed focus on every key press and its 40px text
+        # could clip inside the fixed row; Text + FittedBox always
+        # shows the whole typed number, large and green.
+        ("""                Expanded(
+                  child: TextField(""",
+         """                Expanded(
+                  child: widget.compact
+                      ? Center(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              _number,
+                              key: const ValueKey('typed-number'),
+                              maxLines: 1,
+                              style: mono(context,
+                                  size: 40,
+                                  weight: FontWeight.w600,
+                                  color: const Color(0xFF00E676)),
+                            ),
+                          ),
+                        )
+                      : TextField("""),
+        # No focus churn in compact mode: there is no text field.
+        ("""    _focus.requestFocus();
+    // Desktop refocus can select all text; re-assert the collapsed""",
+         """    if (!widget.compact) _focus.requestFocus();
+    // Desktop refocus can select all text; re-assert the collapsed"""),
+        # Keys sized to fit the taller card, not overflow it.
+        ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.062).clamp(40.0, 60.0)",
+         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.058).clamp(38.0, 58.0)"),
+        # Stateful key: strong pressed highlight so it is obvious
+        # which digit was pressed.
+        ("""class _Key extends StatelessWidget {
+  const _Key({required this.digit, required this.letters, required this.size, required this.onTap, this.onLongPress});
+  final String digit, letters;
+  final double size;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    return Semantics(
+      button: true,
+      label: digit,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          canRequestFocus: false,
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: SizedBox.square(
+            dimension: size,
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text(digit, style: TextStyle(fontSize: size * 0.58, fontWeight: FontWeight.w400, height: 1)),
+              SizedBox(
+                height: size * 0.20,
+                child: Text(letters,
+                    style: TextStyle(fontSize: size * 0.15, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}""",
+         """class _Key extends StatefulWidget {
+  const _Key({required this.digit, required this.letters, required this.size, required this.onTap, this.onLongPress});
+  final String digit, letters;
+  final double size;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+
+  @override
+  State<_Key> createState() => _KeyState();
+}
+
+class _KeyState extends State<_Key> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.t;
+    final size = widget.size;
+    return Semantics(
+      button: true,
+      label: widget.digit,
+      child: Material(
+        key: ValueKey('key-${widget.digit}'),
+        color: _pressed ? t.accentSoft : Colors.transparent,
+        shape: CircleBorder(
+            side: _pressed
+                ? BorderSide(color: t.accent, width: 2)
+                : BorderSide.none),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          canRequestFocus: false,
+          splashColor: t.accent.withValues(alpha: 0.40),
+          highlightColor: t.accent.withValues(alpha: 0.30),
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          onTap: widget.onTap,
+          onLongPress: widget.onLongPress,
+          child: SizedBox.square(
+            dimension: size,
+            child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Text(widget.digit,
+                  style: TextStyle(
+                      fontSize: size * 0.58,
+                      fontWeight: _pressed ? FontWeight.w700 : FontWeight.w400,
+                      color: _pressed ? t.accentText : null,
+                      height: 1)),
+              SizedBox(
+                height: size * 0.20,
+                child: Text(widget.letters,
+                    style: TextStyle(fontSize: size * 0.15, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),
+              ),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}"""),
+    ])
+    # Tests: typed number is visible Text, key press highlights, and
+    # the bottom bar stays tappable with the dialer card open.
+    sub("test/dialer_sheet_test.dart", [
+        ("""    var hidden = false;""",
+         """    var hidden = false;
+    var contactsTapped = false;"""),
+        ("""        home: Scaffold(
+          body: Stack(children: [""",
+         """        home: Scaffold(
+          bottomNavigationBar: Row(children: [
+            Expanded(
+                child: TextButton(
+                    onPressed: () => contactsTapped = true,
+                    child: const Text('Contacts'))),
+            Expanded(
+                child: TextButton(
+                    onPressed: () {}, child: const Text('Settings'))),
+          ]),
+          body: Stack(children: ["""),
+        ("              height: 400,", "              height: 440,"),
+        ("""    final field = find.byType(TextField);
+    expect(field, findsOneWidget);
+    expect(tester.widget<TextField>(field).controller!.text, '01712');
+    // The number row must have real height on screen (not clipped away).
+    expect(tester.getSize(field).height, greaterThan(30));
+    expect(tester.getRect(field).bottom, lessThan(640));
+    // Number sits at the TOP of the smaller dialer card.
+    expect(tester.getRect(field).top, lessThan(320));""",
+         """    // Typed number is plain visible Text at the top of the card.
+    final shown = find.byKey(const ValueKey('typed-number'));
+    expect(shown, findsOneWidget);
+    expect(tester.widget<Text>(shown).data, '01712');
+    expect(tester.getSize(shown).height, greaterThan(30));
+    expect(tester.getRect(shown).top, lessThan(320));
+    expect(tester.takeException(), isNull);
+    // Pressing a key visibly highlights it.
+    final gesture =
+        await tester.startGesture(tester.getCenter(find.text('5').first));
+    await tester.pump();
+    final keyMaterial =
+        tester.widget<Material>(find.byKey(const ValueKey('key-5')));
+    expect(keyMaterial.color, isNot(Colors.transparent));
+    await gesture.up();
+    await tester.pump();
+    // Bottom Contacts button works while the dialer is open.
+    await tester.tap(find.text('Contacts'));
+    await tester.pump();
+    expect(contactsTapped, isTrue);"""),
+        ("""    expect(tester.widget<TextField>(field).controller!.text, '');""",
+         """    expect(tester.widget<Text>(shown).data, '');"""),
+    ])
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -4493,6 +4727,7 @@ def main():
     dialer_small_number_top_fix()
     incoming_sip_fix2()
     dialer_sample_fix()
+    dialer_v024_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:

@@ -11,7 +11,7 @@ $pubspecPath = Join-Path $app "pubspec.yaml"
 $pubspec = [System.IO.File]::ReadAllText($pubspecPath)
 $pubspec = $pubspec -replace '(?m)^name:\s*medut_phone\s*$', 'name: shadow_sip'
 $pubspec = $pubspec -replace '(?m)^description:.*$', 'description: "Shadow-SIP — Windows and Android SIP softphone."'
-$pubspec = $pubspec -replace '(?m)^version:.*$', 'version: 0.2.3+10'
+$pubspec = $pubspec -replace '(?m)^version:.*$', 'version: 0.2.4+11'
 [System.IO.File]::WriteAllText($pubspecPath, $pubspec, $utf8)
 
 $extensions = @(".dart", ".kt", ".json", ".kts", ".xml", ".cpp", ".h", ".iss", ".properties", ".txt", ".rc")
