@@ -1719,6 +1719,60 @@ def merge_quality_fixes():
     ])
 
 
+def call_history_reasons():
+    """Boss 2026-12-27: call history shows the reason, not the SIP code.
+
+    Chips/detail used to render raw codes (480/486/500). Map them to
+    plain words; the stored sip_code in the database is unchanged and
+    the Medut core/engine is untouched (display layer only).
+    """
+    sub("lib/features/activity.dart", [
+        ("""String _hm(DateTime d) => DateFormat.Hm().format(d);""",
+         """String _hm(DateTime d) => DateFormat.Hm().format(d);
+
+/// Plain-words reason for a failed call, shown instead of the SIP code.
+String sipReasonLabel(int? code) => switch (code) {
+      480 || 408 => 'No answer',
+      486 || 600 => 'Busy',
+      500 || 503 => 'Server error',
+      404 => 'Number not found',
+      403 => 'Forbidden',
+      603 => 'Declined',
+      _ => 'Failed',
+    };"""),
+        ("""/// "Incoming \u00b7 1:20", "Missed", "Couldn't connect \u00b7 503".""",
+         """/// "Incoming \u00b7 1:20", "Missed", "No answer", "Busy"."""),
+        ("""      CallResult.failed => ['failed'.tr(), if (c.sipCode != null) '${c.sipCode}'].join(' \u00b7 '),""",
+         """      CallResult.failed => sipReasonLabel(c.sipCode),"""),
+        ("""      CallResult.failed => (c.sipCode != null ? '${c.sipCode}' : _hm(c.startedAt), t.warn, t.warnSoft),""",
+         """      CallResult.failed => (sipReasonLabel(c.sipCode), t.warn, t.warnSoft),"""),
+        ("""/// Rang, talked, and who ended it (or the SIP code when it never connected).""",
+         """/// Rang, talked, and who ended it (or why it never connected)."""),
+        ("""        ? _Tile(label: 'sipCodeShort'.tr(), value: '${c.sipCode}')""",
+         """        ? _Tile(label: 'infoReason'.tr(), value: sipReasonLabel(c.sipCode))"""),
+        ("""    ('infoReason'.tr(), [if (c.sipCode != null) '${c.sipCode}', if (c.endReason.isNotEmpty) c.endReason].join(' \u00b7 ').ifEmpty('\u2014')),""",
+         """    ('infoReason'.tr(), [if (c.sipCode != null) sipReasonLabel(c.sipCode), if (c.endReason.isNotEmpty) c.endReason].join(' \u00b7 ').ifEmpty('\u2014')),"""),
+    ])
+    sub("test/calls_test.dart", [
+        ("""  test('one row per person per day, however the number is written, messages included', () {""",
+         """  test('call history shows the reason, not the SIP code', () {
+    expect(sipReasonLabel(480), 'No answer');
+    expect(sipReasonLabel(408), 'No answer');
+    expect(sipReasonLabel(486), 'Busy');
+    expect(sipReasonLabel(600), 'Busy');
+    expect(sipReasonLabel(500), 'Server error');
+    expect(sipReasonLabel(503), 'Server error');
+    expect(sipReasonLabel(404), 'Number not found');
+    expect(sipReasonLabel(403), 'Forbidden');
+    expect(sipReasonLabel(603), 'Declined');
+    expect(sipReasonLabel(402), 'Failed');
+    expect(sipReasonLabel(null), 'Failed');
+  });
+
+  test('one row per person per day, however the number is written, messages included', () {"""),
+    ])
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -1738,6 +1792,7 @@ def main():
     tests()
     windows_audit_fixes()
     merge_quality_fixes()
+    call_history_reasons()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
