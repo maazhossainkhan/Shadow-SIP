@@ -4770,6 +4770,107 @@ def dialer_v025_fix():
     ])
 
 
+def dialer_v026_fix():
+    """Boss 2026-12-28: long-press on the typed number shows Copy but
+    no Paste (v0.2.5 removed the paste handler with the auto-paste
+    gesture). Add Paste back as a menu item, keeping select/copy:
+    number present -> SelectableText menu = Paste + Copy/Select all;
+    dialer empty -> long-press the number area -> Paste menu.
+    Medut core untouched."""
+    # Restore the paste handler (removed in v0.2.5) + empty-area menu.
+    sub("lib/features/dialer.dart", [
+        ("""  void _backspace() {""",
+         """  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = cleanDestination(data?.text ?? '');
+    if (text.isNotEmpty) _insert(text);
+  }
+
+  /// Long-press menu for the empty dialer, where there is no text to
+  /// select yet: Paste only.
+  Future<void> _showPasteMenu(Offset pos) async {
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox;
+    final picked = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+          pos & const Size(40, 40), Offset.zero & overlay.size),
+      items: [
+        PopupMenuItem(value: 'paste', child: Text('paste'.tr())),
+      ],
+    );
+    if (picked == 'paste') await _paste();
+  }
+
+  void _backspace() {"""),
+        # Compact number: Paste in the selection menu (Copy stays),
+        # and a long-press Paste menu while the dialer is empty.
+        ("""                      ? Center(
+                          child: FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: SelectableText(
+                              _number,
+                              key: const ValueKey('typed-number'),
+                              maxLines: 1,
+                              enableInteractiveSelection: true,
+                              style: mono(context,
+                                  size: 34,
+                                  weight: FontWeight.w600,
+                                  color: const Color(0xFF00E676)),
+                            ),
+                          ),
+                        )
+                      : TextField(""",
+         """                      ? GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onLongPressStart: _number.isEmpty
+                              ? (d) => _showPasteMenu(d.globalPosition)
+                              : null,
+                          child: Center(
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: SelectableText(
+                                _number,
+                                key: const ValueKey('typed-number'),
+                                maxLines: 1,
+                                enableInteractiveSelection: true,
+                                contextMenuBuilder:
+                                    (context, editableTextState) {
+                                  return AdaptiveTextSelectionToolbar
+                                      .buttonItems(
+                                    anchors:
+                                        editableTextState.contextMenuAnchors,
+                                    buttonItems: [
+                                      ContextMenuButtonItem(
+                                        onPressed: () {
+                                          editableTextState.hideToolbar();
+                                          _paste();
+                                        },
+                                        type: ContextMenuButtonType.paste,
+                                      ),
+                                      ...editableTextState
+                                          .contextMenuButtonItems,
+                                    ],
+                                  );
+                                },
+                                style: mono(context,
+                                    size: 34,
+                                    weight: FontWeight.w600,
+                                    color: const Color(0xFF00E676)),
+                              ),
+                            ),
+                          ),
+                        )
+                      : TextField("""),
+    ])
+    # Test: selection menu (with Paste) is wired on the typed number.
+    sub("test/dialer_sheet_test.dart", [
+        ("""    expect(tester.widget<SelectableText>(shown).data, '01712');""",
+         """    expect(tester.widget<SelectableText>(shown).data, '01712');
+    expect(tester.widget<SelectableText>(shown).contextMenuBuilder,
+        isNotNull);"""),
+    ])
+
 
 def main():
     if not (APP / "pubspec.yaml").exists():
@@ -4802,6 +4903,7 @@ def main():
     incoming_sip_fix2()
     dialer_keyboard_fix_v024()
     dialer_v025_fix()
+    dialer_v026_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
