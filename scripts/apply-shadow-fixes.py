@@ -2194,7 +2194,7 @@ Future<void> placeSimCall(String number) async {
 
     # ── Test: BD number matching for Google contacts ──────────────────────
     write("test/phone_ui_test.dart", '''import 'package:flutter_test/flutter_test.dart';
-import 'package:medut_phone/core/contacts.dart';
+import 'package:shadow_sip/core/contacts.dart';
 
 void main() {
   test('Google contact numbers match local dialled numbers', () {
