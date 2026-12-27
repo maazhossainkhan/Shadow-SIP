@@ -4355,133 +4355,17 @@ def incoming_sip_fix2():
     ])
 
 
-def dialer_sample_fix():
-    """Boss 2026-12-27 night, sample screenshots: first image is our app,
-    second is the normal phone dialer. Keep ours like the phone dialer
-    with just the extra SIP option below; bottom SIM/SIP buttons are
-    fine, fix the MIDDLE keypad only: digits were small with big empty
-    sides (row centred at 3.76*size in a wide card), typed number was
-    small/white inside a box, and the copy button should be a clear-all
-    arrow. Now: key rows spread across the card (spaceEvenly), larger
-    digits/letters, large green typed number on top, clear-all arrow
-    where copy was (paste stays via long-press / Ctrl+V)."""
-    sub("lib/features/dialer.dart", [
-        # Number row: no paste/copy icons; clear-all arrow at the end,
-        # equal spacer at the start so the number stays centred.
-        ("""                IconButton(
-                  tooltip: 'paste'.tr(),
-                  icon: const Icon(Icons.content_paste, size: 20),
-                  color: t.text2,
-                  onPressed: _paste,
-                ),""",
-         "                const SizedBox(width: 48),"),
-        ("""                IconButton(
-                  tooltip: 'copy'.tr(),
-                  icon: const Icon(Icons.content_copy, size: 20),
-                  color: t.text2,
-                  onPressed: _number.isEmpty ? null : _copy,
-                ),""",
-         """                IconButton(
-                  tooltip: 'Clear all',
-                  icon: const Icon(Icons.backspace_outlined, size: 26),
-                  color: t.text2,
-                  onPressed: _number.isEmpty ? null : () => _setNumber(''),
-                ),"""),
-        # Large green typed number, like the phone dialer sample.
-        ("""                        size: _number.length <= 12
-                            ? 36
-                            : (_number.length <= 18 ? 28 : 22),
-                        weight: FontWeight.w500,
-                        color: t.text),""",
-         """                        size: _number.length <= 12
-                            ? 40
-                            : (_number.length <= 18 ? 32 : 26),
-                        weight: FontWeight.w600,
-                        color: const Color(0xFF00E676)),"""),
-        # Copy helper is gone with its button.
-        ("""  Future<void> _copy() async {
-    if (_number.isEmpty) return;
-    await Clipboard.setData(ClipboardData(text: _number));
-    _focus.requestFocus();
-  }
-
-""", ""),
-        # Middle keypad: spread keys across the card instead of a narrow
-        # centred block with empty sides, and bigger compact keys.
-        ("      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [",
-         "      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: ["),
-        ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)",
-         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.062).clamp(40.0, 60.0)"),
-        ("""              SizedBox(
-                height: size * 0.17,""",
-         """              SizedBox(
-                height: size * 0.20,"""),
-        ("            SizedBox(height: size * 0.17),",
-         "            SizedBox(height: size * 0.10),"),
-        ("              Text(digit, style: TextStyle(fontSize: size * 0.46, fontWeight: FontWeight.w400, height: 1)),",
-         "              Text(digit, style: TextStyle(fontSize: size * 0.58, fontWeight: FontWeight.w400, height: 1)),"),
-        ("                    style: TextStyle(fontSize: size * 0.14, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),",
-         "                    style: TextStyle(fontSize: size * 0.15, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),"),
-    ])
-    # Tests follow: clear-all instead of copy/paste buttons.
-    sub("test/keypad_test.dart", [
-        ("destination field: keyboard typing, paste, copy, keypad sync",
-         "destination field: keyboard typing, paste, clear-all, keypad sync"),
-        ("    String? copied;\n", ""),
-        ("""      if (call.method == 'Clipboard.setData') {
-        copied = (call.arguments as Map)['text'] as String?;
-      }
-""", ""),
-        ("""    // Copy button puts the destination on the clipboard.
-    await tester.tap(find.byTooltip('copy'));
-    await tester.pump();
-    expect(copied, '+8801712345678');""",
-         """    // No copy button; the clear-all arrow empties the destination.
-    expect(find.byTooltip('copy'), findsNothing);
-    await tester.tap(find.byTooltip('Clear all'));
-    await tester.pump();
-    expect(find.text('+8801712345678'), findsNothing);"""),
-        ("""    // Paste button inserts the cleaned clipboard number.
-    await tester.enterText(find.byType(TextField), '');
-    await tester.pump();
-    await tester.tap(find.byTooltip('paste'));
-    await tester.pump();
-    expect(find.text('01712345678'), findsOneWidget);""",
-         """    // Pasted/typed numbers are cleaned of spaces and dashes.
-    await tester.enterText(find.byType(TextField), '01712 345-678');
-    await tester.pump();
-    expect(find.text('01712345678'), findsOneWidget);"""),
-    ])
-    sub("test/dialer_sheet_test.dart", [
-        ("    await tester.tap(find.byTooltip('Hide dialer'));",
-         """    // Clear-all arrow empties the number, no copy button anywhere.
-    expect(find.byTooltip('copy'), findsNothing);
-    await tester.tap(find.byTooltip('Clear all'));
-    await tester.pump();
-    expect(tester.widget<TextField>(field).controller!.text, '');
-    await tester.tap(find.byTooltip('Hide dialer'));"""),
-    ])
-
-
-def dialer_v024_fix():
-    """Boss test v0.2.3 (2026-12-27 23:03): typed number not visible,
-    cannot tell which key was pressed, bottom Contacts/Settings dead
-    while the dialer is open. Root causes: the compact number was a
-    readOnly TextField (focus/cursor churn on every key press, fragile
-    rendering at 40px in a 58px row), keys were transparent with only a
-    faint default splash, and key size came from SCREEN height while
-    the card is 70% of the body, so on shorter/large-font phones the
-    column overflowed and clipped. Fix: plain big green Text display
-    in compact mode (FittedBox, never clipped), stateful keys with a
-    strong pressed highlight, taller card (78%) with keys sized to
-    fit it, and bottom-nav items on Material with visible splash.
-    Medut core untouched."""
-    # Taller card so number + keys always fit; bottom bar is outside
-    # the body, so it stays tappable.
+def dialer_keyboard_fix_v024():
+    """Boss 2026-12-27 23:07: revert to the v0.2.2 base, ONLY the
+    keyboard fix, nothing else. Screenshot: typed number invisible
+    (number row clipped out of the card), Contacts/Settings blocked
+    while the dialer is open, key press unclear. Minimal fix on the
+    v0.2.2 UI (paste/copy, key layout and colours unchanged):
+    compact typed number as plain Text (a readOnly TextField grabbed
+    focus on every press and clipped), compact keys sized to fit the
+    card so the number row is never squeezed out, stateful key press
+    highlight, bottom-nav Material splash. Medut core untouched."""
     sub("lib/features/shell.dart", [
-        ("              final dialerHeight = (box.maxHeight * 0.70).clamp(400.0, 560.0);",
-         "              final dialerHeight = (box.maxHeight * 0.78).clamp(440.0, 620.0);"),
-        # Bottom nav: Material + strong splash so taps visibly register.
         ("""              Expanded(
                 child: Semantics(
                   selected: i == index,
@@ -4514,10 +4398,6 @@ def dialer_v024_fix():
                 ]),"""),
     ])
     sub("lib/features/dialer.dart", [
-        # Compact number: plain Text, not a readOnly TextField. The
-        # field grabbed focus on every key press and its 40px text
-        # could clip inside the fixed row; Text + FittedBox always
-        # shows the whole typed number, large and green.
         ("""                Expanded(
                   child: TextField(""",
          """                Expanded(
@@ -4530,23 +4410,20 @@ def dialer_v024_fix():
                               key: const ValueKey('typed-number'),
                               maxLines: 1,
                               style: mono(context,
-                                  size: 40,
+                                  size: 36,
                                   weight: FontWeight.w600,
-                                  color: const Color(0xFF00E676)),
+                                  color: t.text),
                             ),
                           ),
                         )
                       : TextField("""),
-        # No focus churn in compact mode: there is no text field.
         ("""    _focus.requestFocus();
     // Desktop refocus can select all text; re-assert the collapsed""",
          """    if (!widget.compact) _focus.requestFocus();
     // Desktop refocus can select all text; re-assert the collapsed"""),
-        # Keys sized to fit the taller card, not overflow it.
-        ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.062).clamp(40.0, 60.0)",
-         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.058).clamp(38.0, 58.0)"),
-        # Stateful key: strong pressed highlight so it is obvious
-        # which digit was pressed.
+        # Compact keys fit the card: number row never squeezed out.
+        ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)",
+         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.052).clamp(34.0, 50.0)"),
         ("""class _Key extends StatelessWidget {
   const _Key({required this.digit, required this.letters, required this.size, required this.onTap, this.onLongPress});
   final String digit, letters;
@@ -4571,11 +4448,11 @@ def dialer_v024_fix():
           child: SizedBox.square(
             dimension: size,
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-              Text(digit, style: TextStyle(fontSize: size * 0.58, fontWeight: FontWeight.w400, height: 1)),
+              Text(digit, style: TextStyle(fontSize: size * 0.46, fontWeight: FontWeight.w400, height: 1)),
               SizedBox(
-                height: size * 0.20,
+                height: size * 0.17,
                 child: Text(letters,
-                    style: TextStyle(fontSize: size * 0.15, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),
+                    style: TextStyle(fontSize: size * 0.14, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),
               ),
             ]),
           ),
@@ -4627,14 +4504,14 @@ class _KeyState extends State<_Key> {
             child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
               Text(widget.digit,
                   style: TextStyle(
-                      fontSize: size * 0.58,
+                      fontSize: size * 0.46,
                       fontWeight: _pressed ? FontWeight.w700 : FontWeight.w400,
                       color: _pressed ? t.accentText : null,
                       height: 1)),
               SizedBox(
-                height: size * 0.20,
+                height: size * 0.17,
                 child: Text(widget.letters,
-                    style: TextStyle(fontSize: size * 0.15, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),
+                    style: TextStyle(fontSize: size * 0.14, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),
               ),
             ]),
           ),
@@ -4644,8 +4521,6 @@ class _KeyState extends State<_Key> {
   }
 }"""),
     ])
-    # Tests: typed number is visible Text, key press highlights, and
-    # the bottom bar stays tappable with the dialer card open.
     sub("test/dialer_sheet_test.dart", [
         ("""    var hidden = false;""",
          """    var hidden = false;
@@ -4663,7 +4538,6 @@ class _KeyState extends State<_Key> {
                     onPressed: () {}, child: const Text('Settings'))),
           ]),
           body: Stack(children: ["""),
-        ("              height: 400,", "              height: 440,"),
         ("""    final field = find.byType(TextField);
     expect(field, findsOneWidget);
     expect(tester.widget<TextField>(field).controller!.text, '01712');
@@ -4672,28 +4546,24 @@ class _KeyState extends State<_Key> {
     expect(tester.getRect(field).bottom, lessThan(640));
     // Number sits at the TOP of the smaller dialer card.
     expect(tester.getRect(field).top, lessThan(320));""",
-         """    // Typed number is plain visible Text at the top of the card.
-    final shown = find.byKey(const ValueKey('typed-number'));
+         """    final shown = find.byKey(const ValueKey('typed-number'));
     expect(shown, findsOneWidget);
     expect(tester.widget<Text>(shown).data, '01712');
     expect(tester.getSize(shown).height, greaterThan(30));
+    expect(tester.getRect(shown).bottom, lessThan(640));
     expect(tester.getRect(shown).top, lessThan(320));
     expect(tester.takeException(), isNull);
-    // Pressing a key visibly highlights it.
     final gesture =
         await tester.startGesture(tester.getCenter(find.text('5').first));
     await tester.pump();
-    final keyMaterial =
-        tester.widget<Material>(find.byKey(const ValueKey('key-5')));
-    expect(keyMaterial.color, isNot(Colors.transparent));
+    expect(
+        tester.widget<Material>(find.byKey(const ValueKey('key-5'))).color,
+        isNot(Colors.transparent));
     await gesture.up();
     await tester.pump();
-    // Bottom Contacts button works while the dialer is open.
     await tester.tap(find.text('Contacts'));
     await tester.pump();
     expect(contactsTapped, isTrue);"""),
-        ("""    expect(tester.widget<TextField>(field).controller!.text, '');""",
-         """    expect(tester.widget<Text>(shown).data, '');"""),
     ])
 
 
@@ -4726,8 +4596,7 @@ def main():
     dialer_contacts_fix()
     dialer_small_number_top_fix()
     incoming_sip_fix2()
-    dialer_sample_fix()
-    dialer_v024_fix()
+    dialer_keyboard_fix_v024()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
