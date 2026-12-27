@@ -2520,6 +2520,167 @@ def sim_call_buttons():
 
 
 
+def dialer_card_and_incoming_fix():
+    """Boss 2026-12-27: dialpad as a card over the lower part of Recents
+    (Recents stays visible above, like the phone app), and incoming calls
+    were not arriving. Incoming fixes: re-register on network change and
+    every minute while unregistered, retry the keep-alive foreground
+    service when Android refuses/kills it, and ask for notification /
+    full-screen-intent / battery exemption up front instead of hiding
+    the warnings in Settings."""
+    # ── Dialpad card: Recents visible above ───────────────────────────────
+    sub("lib/features/shell.dart", [
+        ("""      isScrollControlled: true,
+      backgroundColor: Colors.transparent,""",
+         """      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.18),"""),
+        ("""import 'package:flutter_riverpod/flutter_riverpod.dart';""",
+         """import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:permission_handler/permission_handler.dart';"""),
+        ("""      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(contactsProvider).load(ask: true);
+      });""",
+         """      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(contactsProvider).load(ask: true);
+        _checkIncomingPermissions();
+      });"""),
+        ("""  void _selectTab(int i) {""",
+         """  /// Incoming calls need the notification permission, the Android 14+
+  /// full-screen-intent grant and a battery exemption; without them the
+  /// phone silently never rings. Ask up front, not buried in Settings.
+  Future<void> _checkIncomingPermissions() async {
+    if (isDesktop) return;
+    await Permission.notification.request();
+    final fsi = await NativeBridge.instance.canUseFullScreenIntent();
+    final battery = await NativeBridge.instance.isBatteryExempt();
+    if (!mounted || (fsi && battery)) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Incoming calls'),
+        content: Text(!fsi
+            ? 'Allow Shadow SIP to ring over the lock screen, so incoming calls can reach you.'
+            : 'Allow Shadow SIP to run in the background, so incoming calls can reach you.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Later')),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              if (!fsi) {
+                await NativeBridge.instance.openFullScreenIntentSettings();
+              } else {
+                await NativeBridge.instance.requestBatteryExemption();
+              }
+            },
+            child: const Text('Allow'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _selectTab(int i) {"""),
+    ])
+    sub("lib/features/dialer.dart", [
+        ("""    return FractionallySizedBox(
+      heightFactor: 0.9,
+      child: Container(
+        decoration: BoxDecoration(
+          color: t.bg,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        ),""",
+         """    // Card over the lower part of Recents, which stays visible above.
+    return FractionallySizedBox(
+      heightFactor: 0.72,
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+        decoration: BoxDecoration(
+          color: t.surface,
+          borderRadius: BorderRadius.circular(28),
+          boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.25), blurRadius: 24, offset: const Offset(0, 6))],
+        ),"""),
+    ])
+
+    # ── Registration: network change + minute retry ───────────────────────
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/PhoneEngine.kt", [
+        ("""        main.postDelayed(statusTick, 60_000)
+        syncKeepAlive()
+        push()""",
+         """        main.postDelayed(statusTick, 60_000)
+        syncKeepAlive()
+        watchNetwork()
+        push()"""),
+        ("""            publishStatus() // office hours may have started or ended
+            main.postDelayed(this, 60_000)""",
+         """            publishStatus() // office hours may have started or ended
+            // Incoming-call safety net: retry the keep-alive service and
+            // any registration that is down, every minute.
+            syncKeepAlive()
+            for (rt in runtimes.values) {
+                if (!rt.probe && rt.cfg.enabled && rt.status != "registered") {
+                    runCatching { rt.account?.register() }
+                }
+            }
+            main.postDelayed(this, 60_000)"""),
+        ("""        if (key == keepAliveShown) return""",
+         """        // Never dedupe away a restart: if Android refused or killed the
+        // service, every sync must try again or incoming calls stop.
+        if (key == keepAliveShown && (!enabled || MedutService.running)) return"""),
+        ("""    private fun syncKeepAlive() {""",
+         """    private var networkRetry: Runnable? = null
+
+    /** A network switch (Wi-Fi <-> mobile) strands the registration on
+     *  the old path and incoming calls stop arriving; re-register. */
+    private fun watchNetwork() {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        runCatching {
+            cm.registerDefaultNetworkCallback(
+                object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) = scheduleReregister()
+                    override fun onLost(network: android.net.Network) = scheduleReregister()
+                },
+            )
+        }
+    }
+
+    private fun scheduleReregister() {
+        networkRetry?.let { main.removeCallbacks(it) }
+        val r = Runnable {
+            for (rt in runtimes.values) {
+                if (!rt.probe && rt.cfg.enabled) runCatching { rt.account?.register() }
+            }
+            syncKeepAlive()
+        }
+        networkRetry = r
+        main.postDelayed(r, 1_500)
+    }
+
+    private fun syncKeepAlive() {"""),
+    ])
+
+    # ── Keep-alive service: retry a refused background start ─────────────
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/service/MedutService.kt", [
+        ("""                Log.w(TAG, "start refused: ${e.message}")""",
+         """                Log.w(TAG, "start refused: ${e.message}")
+                // Retry: a refused start must not silently end incoming
+                // calls until the app is opened again.
+                retry?.let { retryHandler.removeCallbacks(it) }
+                val r = Runnable { sync(context.applicationContext) }
+                retry = r
+                retryHandler.postDelayed(r, 20_000)"""),
+        ("""        @Volatile
+        var running = false
+            private set""",
+         """        @Volatile
+        var running = false
+            private set
+
+        private val retryHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        private var retry: Runnable? = null"""),
+    ])
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -2543,6 +2704,7 @@ def main():
     phone_ui()
     speaker_fix()
     sim_call_buttons()
+    dialer_card_and_incoming_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
