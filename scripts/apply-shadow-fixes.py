@@ -1883,7 +1883,7 @@ import '../sip/sip_service.dart';"""),
 
 /// Call through the phone's SIM instead of SIP. With the phone permission
 /// the call starts at once; without it the system dialer opens pre-filled.
-Future<void> placeSimCall(BuildContext context, String number) async {
+Future<void> placeSimCall(String number) async {
   if (number.trim().isEmpty || isDesktop) return;
   final s = await Permission.phone.request();
   await NativeBridge.instance.simCall(number.trim(), direct: s.isGranted);
@@ -1970,7 +1970,7 @@ Future<void> placeSimCall(BuildContext context, String number) async {
         ("""  Future<void> _pickAccount(String? selectedId) async {""",
          """  Future<void> _simCall() async {
     if (_number.isEmpty) return;
-    await placeSimCall(context, _number);
+    await placeSimCall(_number);
     if (mounted) widget.onClose?.call();
   }
 
@@ -2166,9 +2166,14 @@ Future<void> placeSimCall(BuildContext context, String number) async {
          """        if (!isDesktop)
           option(Icons.sim_card_outlined, 'SIM call', sub: number, onTap: () async {
             nav.pop();
-            await placeSimCall(context, number);
+            await placeSimCall(number);
           }),
         if (numbers.length > 1) ...["""),
+    ])
+
+    sub("test/calls_test.dart", [
+        ("tester.view.physicalSize = const Size(360, 640);",
+         "tester.view.physicalSize = const Size(360, 960);"),
     ])
 
     # ── Test: BD number matching for Google contacts ──────────────────────
