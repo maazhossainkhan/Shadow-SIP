@@ -4355,6 +4355,108 @@ def incoming_sip_fix2():
     ])
 
 
+def dialer_sample_fix():
+    """Boss 2026-12-27 night, sample screenshots: first image is our app,
+    second is the normal phone dialer. Keep ours like the phone dialer
+    with just the extra SIP option below; bottom SIM/SIP buttons are
+    fine, fix the MIDDLE keypad only: digits were small with big empty
+    sides (row centred at 3.76*size in a wide card), typed number was
+    small/white inside a box, and the copy button should be a clear-all
+    arrow. Now: key rows spread across the card (spaceEvenly), larger
+    digits/letters, large green typed number on top, clear-all arrow
+    where copy was (paste stays via long-press / Ctrl+V)."""
+    sub("lib/features/dialer.dart", [
+        # Number row: no paste/copy icons; clear-all arrow at the end,
+        # equal spacer at the start so the number stays centred.
+        ("""                IconButton(
+                  tooltip: 'paste'.tr(),
+                  icon: const Icon(Icons.content_paste, size: 20),
+                  color: t.text2,
+                  onPressed: _paste,
+                ),""",
+         "                const SizedBox(width: 48),"),
+        ("""                IconButton(
+                  tooltip: 'copy'.tr(),
+                  icon: const Icon(Icons.content_copy, size: 20),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : _copy,
+                ),""",
+         """                IconButton(
+                  tooltip: 'Clear all',
+                  icon: const Icon(Icons.backspace_outlined, size: 26),
+                  color: t.text2,
+                  onPressed: _number.isEmpty ? null : () => _setNumber(''),
+                ),"""),
+        # Large green typed number, like the phone dialer sample.
+        ("""                        size: _number.length <= 12
+                            ? 36
+                            : (_number.length <= 18 ? 28 : 22),
+                        weight: FontWeight.w500,
+                        color: t.text),""",
+         """                        size: _number.length <= 12
+                            ? 40
+                            : (_number.length <= 18 ? 32 : 26),
+                        weight: FontWeight.w600,
+                        color: const Color(0xFF00E676)),"""),
+        # Copy helper is gone with its button.
+        ("""  Future<void> _copy() async {
+    if (_number.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: _number));
+    _focus.requestFocus();
+  }
+
+""", ""),
+        # Middle keypad: spread keys across the card instead of a narrow
+        # centred block with empty sides, and bigger compact keys.
+        ("      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [",
+         "      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: ["),
+        ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)",
+         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.068).clamp(44.0, 64.0)"),
+        ("              Text(digit, style: TextStyle(fontSize: size * 0.46, fontWeight: FontWeight.w400, height: 1)),",
+         "              Text(digit, style: TextStyle(fontSize: size * 0.58, fontWeight: FontWeight.w400, height: 1)),"),
+        ("                    style: TextStyle(fontSize: size * 0.14, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),",
+         "                    style: TextStyle(fontSize: size * 0.16, fontWeight: FontWeight.w400, letterSpacing: 1.2, color: t.text2)),"),
+    ])
+    # Tests follow: clear-all instead of copy/paste buttons.
+    sub("test/keypad_test.dart", [
+        ("destination field: keyboard typing, paste, copy, keypad sync",
+         "destination field: keyboard typing, paste, clear-all, keypad sync"),
+        ("    String? copied;\n", ""),
+        ("""      if (call.method == 'Clipboard.setData') {
+        copied = (call.arguments as Map)['text'] as String?;
+      }
+""", ""),
+        ("""    // Copy button puts the destination on the clipboard.
+    await tester.tap(find.byTooltip('copy'));
+    await tester.pump();
+    expect(copied, '+8801712345678');""",
+         """    // No copy button; the clear-all arrow empties the destination.
+    expect(find.byTooltip('copy'), findsNothing);
+    await tester.tap(find.byTooltip('Clear all'));
+    await tester.pump();
+    expect(find.text('+8801712345678'), findsNothing);"""),
+        ("""    // Paste button inserts the cleaned clipboard number.
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pump();
+    await tester.tap(find.byTooltip('paste'));
+    await tester.pump();
+    expect(find.text('01712345678'), findsOneWidget);""",
+         """    // Pasted/typed numbers are cleaned of spaces and dashes.
+    await tester.enterText(find.byType(TextField), '01712 345-678');
+    await tester.pump();
+    expect(find.text('01712345678'), findsOneWidget);"""),
+    ])
+    sub("test/dialer_sheet_test.dart", [
+        ("    await tester.tap(find.byTooltip('Hide dialer'));",
+         """    // Clear-all arrow empties the number, no copy button anywhere.
+    expect(find.byTooltip('copy'), findsNothing);
+    await tester.tap(find.byTooltip('Clear all'));
+    await tester.pump();
+    expect(tester.widget<TextField>(field).controller!.text, '');
+    await tester.tap(find.byTooltip('Hide dialer'));"""),
+    ])
+
+
 def main():
     if not (APP / "pubspec.yaml").exists():
         raise SystemExit("App submodule missing; clone with --recurse-submodules")
@@ -4384,6 +4486,7 @@ def main():
     dialer_contacts_fix()
     dialer_small_number_top_fix()
     incoming_sip_fix2()
+    dialer_sample_fix()
     if missing:
         print("WARNING, anchors not applied:")
         for m in missing:
