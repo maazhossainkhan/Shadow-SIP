@@ -4411,7 +4411,7 @@ def dialer_sample_fix():
         ("      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.center, children: [",
          "      Widget row(List<Widget> cells) => Row(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: ["),
         ("          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.060).clamp(38.0, 58.0)",
-         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.068).clamp(44.0, 64.0)"),
+         "          ? math.min((box.maxWidth - 48) / 3.76, MediaQuery.sizeOf(context).height * 0.062).clamp(40.0, 60.0)"),
         ("""              SizedBox(
                 height: size * 0.17,""",
          """              SizedBox(
