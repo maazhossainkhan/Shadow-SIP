@@ -3987,6 +3987,52 @@ class DialerScreen"""),
          "            await placeSimCall(ref, number, name: display);"),
     ])
 
+
+    # ── Incoming SIP calls not arriving: mobile NAT kills the UDP
+    #    binding (30 s keepalive / 300 s expiry is too slow), and the
+    #    SIM InCallService must never steal self-managed SIP calls ──
+    sub("lib/core/settings.dart", [
+        ("int get regExpires => _prefs.getInt('regExpires') ?? 300;",
+         "int get regExpires => _prefs.getInt('regExpires') ?? 120;"),
+        ("int get keepaliveSec => _prefs.getInt('keepaliveSec') ?? 30;",
+         "int get keepaliveSec => _prefs.getInt('keepaliveSec') ?? 15;"),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/EngineConfig.kt", [
+        ('val regExpires get() = i("regExpires", 300)',
+         'val regExpires get() = i("regExpires", 120)'),
+        ('val keepaliveSec get() = i("keepaliveSec", 30)',
+         'val keepaliveSec get() = i("keepaliveSec", 15)'),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/engine/PhoneEngine.kt", [
+        ("""            syncKeepAlive()
+            for (rt in runtimes.values) {
+                if (!rt.probe && rt.cfg.enabled && rt.status != "registered") {
+                    runCatching { rt.account?.register() }
+                }
+            }""",
+         """            syncKeepAlive()
+            for (rt in runtimes.values) {
+                // Refresh even when registered: on mobile NAT the UDP
+                // binding dies quietly and INVITEs stop arriving while
+                // the status still says registered. A REGISTER refresh
+                // every minute keeps the contact path alive.
+                if (!rt.probe && rt.cfg.enabled) {
+                    runCatching { rt.account?.register() }
+                }
+            }"""),
+    ])
+    sub("android/app/src/main/kotlin/com/medut/generic/phone/call/SimInCall.kt", [
+        ("""    override fun onCallAdded(call: Call) {
+        super.onCallAdded(call)
+        SimCallStore.service = this""",
+         """    override fun onCallAdded(call: Call) {
+        super.onCallAdded(call)
+        // Self-managed calls are our own SIP calls: the SIP engine draws
+        // their ringing screen. Never steal them into the SIM UI.
+        if (call.details.hasProperty(Call.Details.PROPERTY_SELF_MANAGED)) return
+        SimCallStore.service = this"""),
+    ])
+
     # ── Regression test: sheet at a short phone size shows the typed
     #    number and the hide button actually hides ──
     write("test/dialer_sheet_test.dart", '''import 'package:flutter/material.dart';
