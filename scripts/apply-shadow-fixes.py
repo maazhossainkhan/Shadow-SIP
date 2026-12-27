@@ -4752,6 +4752,15 @@ def dialer_v025_fix():
             ),
           ),"""),
     ])
+    sub("lib/features/dialer.dart", [
+        ("""  Future<void> _paste() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = cleanDestination(data?.text ?? '');
+    if (text.isNotEmpty) _insert(text);
+  }
+
+""", ""),
+    ])
     # Tests: selectable number, full-height card still fits.
     sub("test/dialer_sheet_test.dart", [
         ("""    expect(tester.widget<Text>(shown).data, '01712');
