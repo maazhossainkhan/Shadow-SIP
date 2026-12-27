@@ -3648,14 +3648,21 @@ def dialer_contacts_fix():
             ),
           ]),"""),
         # Number row: fixed height so it can never be squeezed away.
+        # Anchor includes the paste button: the bare Padding+Row anchor
+        # also matches the SIM/SIP call row, and sub() replaces every
+        # occurrence, which inserted an unbalanced SizedBox there.
         ("""            Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
-              child: Row(children: [""",
+              child: Row(children: [
+                IconButton(
+                  tooltip: 'paste'.tr(),""",
          """            Padding(
               padding: const EdgeInsets.symmetric(horizontal: 12),
               child: SizedBox(
                 height: 58,
-                child: Row(children: ["""),
+                child: Row(children: [
+                IconButton(
+                  tooltip: 'paste'.tr(),"""),
         ("""                IconButton(
                   tooltip: 'copy'.tr(),
                   icon: const Icon(Icons.content_copy, size: 20),
