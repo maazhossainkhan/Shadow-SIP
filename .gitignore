@@ -12,3 +12,7 @@ build/
 android/.gradle/
 android/local.properties
 windows/flutter/ephemeral/
+
+# Materialized from assets/branding/branding-assets.b64 by scripts/apply-shadow-fixes.py
+assets/branding/*.png
+assets/branding/*.ico

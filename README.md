@@ -12,6 +12,7 @@ cd Shadow-SIP
 Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\prepare-shadow.ps1
 python .\scripts\apply-local-conference.py
+python .\scripts\apply-shadow-fixes.py
 cd upstream\medut-softphone
 flutter pub get
 flutter analyze
@@ -29,6 +30,21 @@ Build Windows: `flutter build windows --release --dart-define=SHADOW_SIP_VERSION
 Build Android: `flutter build apk --release`
 
 GitHub Actions builds and uploads both artifacts.
+
+## Privacy defaults
+
+Calls and data go only to your own SIP provider. There is no analytics,
+crash reporting or developer server, and the 3-way mix is on-device (no PBX
+conference room). Defaults after `apply-shadow-fixes.py`: SIP trace off
+(and redacted when on), Auto sign-in uses TLS/WSS only and asks before any
+plain UDP/TCP/WS connection, presence auto-subscribe off (hand-added
+colleagues still apply), account QR/JSON share excludes passwords unless
+explicitly included, global TURN passwords in secure storage, system fonts
+(no Google Fonts contact; Google STUN only when ICE is on with no server
+set), recordings manual and app-private by default with no number/name in
+the filename. Call history/messages remain unencrypted SQLite on-device;
+Android excludes them from backup and Windows restricts the file ACL to the
+signed-in user.
 
 ## Calling features
 

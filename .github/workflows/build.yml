@@ -42,6 +42,8 @@ jobs:
         run: pwsh -File ./scripts/prepare-shadow.ps1
       - name: Apply local 3-way audio engine
         run: python ./scripts/apply-local-conference.py
+      - name: Apply branding, logo and privacy fixes
+        run: python ./scripts/apply-shadow-fixes.py
       - name: Build patched Medut Android audio libraries
         run: bash sdk/Medut-SDK/scripts/build-android.sh
       - name: Dependencies, analysis and tests
@@ -52,11 +54,11 @@ jobs:
           flutter test
       - name: Build release APK
         working-directory: upstream/medut-softphone
-        run: flutter build apk --release --dart-define=SHADOW_SIP_VERSION=0.2.0
+        run: flutter build apk --release --split-per-abi --dart-define=SHADOW_SIP_VERSION=0.2.0
       - uses: actions/upload-artifact@v4
         with:
           name: shadow-sip-android-apk
-          path: upstream/medut-softphone/build/app/outputs/flutter-apk/app-release.apk
+          path: upstream/medut-softphone/build/app/outputs/flutter-apk/app-*-release.apk
           if-no-files-found: error
 
   windows:
@@ -79,6 +81,32 @@ jobs:
         run: .\scripts\prepare-shadow.ps1
       - name: Apply local 3-way call management
         run: python ./scripts/apply-local-conference.py
+      - name: Apply branding, logo and privacy fixes
+        run: python .\scripts\apply-shadow-fixes.py
+      - name: Cache vcpkg packages
+        uses: actions/cache@v4
+        with:
+          path: C:\vcpkg\installed
+          key: windows-vcpkg-x64-windows-static-md-openssl-zlib-v2
+      - name: Install vcpkg dependencies
+        shell: pwsh
+        run: |
+          $env:VCPKG_ROOT = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { "C:\vcpkg" }
+          "VCPKG_ROOT=$env:VCPKG_ROOT" >> $env:GITHUB_ENV
+          & "$env:VCPKG_ROOT\vcpkg.exe" install openssl:x64-windows-static-md zlib:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $triplet = Join-Path $env:VCPKG_ROOT "installed\x64-windows-static-md"
+          $zs = Join-Path $triplet "lib\zs.lib"
+          $zlib = Join-Path $triplet "lib\zlib.lib"
+          if ((Test-Path $zs) -and -not (Test-Path $zlib)) { Copy-Item $zs $zlib }
+          Get-ChildItem (Join-Path $triplet "lib") | Select-Object Name
+          if (-not (Test-Path (Join-Path $triplet "include\zlib.h"))) { Write-Error "zlib.h missing under $triplet"; exit 1 }
+          "CMAKE_PREFIX_PATH=$triplet" >> $env:GITHUB_ENV
+          "ZLIB_ROOT=$triplet" >> $env:GITHUB_ENV
+          "OPENSSL_ROOT_DIR=$triplet" >> $env:GITHUB_ENV
+      - name: Build Medut SDK for Windows
+        shell: pwsh
+        run: .\sdk\Medut-SDK\scripts\build-windows.ps1 -Arch x64 -VcpkgRoot $env:VCPKG_ROOT
       - name: Dependencies, analysis and tests
         working-directory: upstream/medut-softphone
         run: |
